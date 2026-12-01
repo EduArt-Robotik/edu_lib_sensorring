@@ -11,7 +11,17 @@ namespace sensorring {
 namespace com {
 namespace ethernet {
 
-constexpr std::size_t DATAGRAM_HEADER_SIZE = 5;
+constexpr std::size_t GATEWAY_HEADER_SIZE = 8;
+constexpr std::size_t GATEWAY_TRAILER_SIZE = 1;
+constexpr std::size_t RAW_BUS_HEADER_SIZE = 5;
+constexpr std::uint8_t GATEWAY_START_BYTE = 0xFF;
+constexpr std::uint8_t GATEWAY_END_BYTE = 0xEE;
+
+struct CanDatagram {
+  std::uint8_t bus_index;
+  std::uint32_t can_id;
+  std::vector<std::uint8_t> can_data;
+};
 
 inline std::vector<std::uint8_t> encodeDatagram(
     std::uint8_t bus_index, std::uint32_t can_id, const std::vector<std::uint8_t>& can_data) {
@@ -19,35 +29,38 @@ inline std::vector<std::uint8_t> encodeDatagram(
     return {};
   }
 
-  std::vector<std::uint8_t> datagram(DATAGRAM_HEADER_SIZE + can_data.size() + 4);
-  datagram[0] = 0xFF; // ETHERNET_START_BYTE
-  datagram[1] = 0x00; // Sequence Nbr
-  datagram[2] = 0x05; // ETHERNET_GET_SENSORRING
+  std::vector<std::uint8_t> datagram(GATEWAY_HEADER_SIZE + can_data.size() + GATEWAY_TRAILER_SIZE);
+  datagram[0] = GATEWAY_START_BYTE;
+  datagram[1] = 0x00;
+  datagram[2] = 0x05;
   datagram[3] = bus_index;
   datagram[4] = static_cast<std::uint8_t>((can_id >> 24) & 0xFF);
   datagram[5] = static_cast<std::uint8_t>((can_id >> 16) & 0xFF);
   datagram[6] = static_cast<std::uint8_t>((can_id >> 8) & 0xFF);
   datagram[7] = static_cast<std::uint8_t>(can_id & 0xFF);
   for (std::size_t i = 0; i < can_data.size(); ++i) {
-    datagram[DATAGRAM_HEADER_SIZE + 3 + i] = can_data[i];
+    datagram[GATEWAY_HEADER_SIZE + i] = can_data[i];
   }
-  datagram.back() = 0xEE; // ETHERNET_END_BYTE
+  datagram.back() = GATEWAY_END_BYTE;
   return datagram;
 }
 
-inline bool decodeDatagram(
-    const std::uint8_t* datagram, std::size_t datagram_size, std::uint8_t expected_bus_index, std::uint32_t& can_id, std::vector<std::uint8_t>& can_data) {
-  if (!datagram || datagram_size < DATAGRAM_HEADER_SIZE + 3
-      || datagram_size > DATAGRAM_HEADER_SIZE + transport::can::CanCodec::CAN_FD_MAX_DLEN
-      || datagram[0] != expected_bus_index) {
+inline bool decodeDatagram(const std::uint8_t* datagram, std::size_t datagram_size, CanDatagram& decoded) {
+  if (!datagram || datagram_size < RAW_BUS_HEADER_SIZE + 3) {
     return false;
   }
 
-  can_id = (static_cast<std::uint32_t>(datagram[1]) << 24)
+  const std::size_t can_data_size = datagram_size - RAW_BUS_HEADER_SIZE;
+  if (can_data_size > transport::can::CanCodec::CAN_FD_MAX_DLEN) {
+    return false;
+  }
+
+  decoded.bus_index = datagram[0];
+  decoded.can_id = (static_cast<std::uint32_t>(datagram[1]) << 24)
       | (static_cast<std::uint32_t>(datagram[2]) << 16)
       | (static_cast<std::uint32_t>(datagram[3]) << 8)
       | static_cast<std::uint32_t>(datagram[4]);
-  can_data.assign(datagram + DATAGRAM_HEADER_SIZE, datagram + datagram_size);
+  decoded.can_data.assign(datagram + RAW_BUS_HEADER_SIZE, datagram + datagram_size);
   return true;
 }
 

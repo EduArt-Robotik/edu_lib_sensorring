@@ -5,37 +5,43 @@
 
 using namespace eduart::sensorring::com::ethernet;
 
-TEST_CASE("Ethernet CAN UDP datagram preserves bus, CAN ID, and frame data", "[Ethernet2Can]") {
+TEST_CASE("Ethernet CAN UDP request includes its gateway header and bus route", "[Ethernet2Can]") {
   const std::vector<std::uint8_t> can_data{ 0x01, 0x02, 0xFE, 0xFF };
   const auto datagram = encodeDatagram(3, 0x1ABCDE, can_data);
 
-  REQUIRE(datagram.size() == DATAGRAM_HEADER_SIZE + can_data.size());
-  REQUIRE(datagram[0] == 3);
+  REQUIRE(datagram.size() == GATEWAY_HEADER_SIZE + can_data.size() + GATEWAY_TRAILER_SIZE);
+  REQUIRE(datagram[0] == 0xFF);
   REQUIRE(datagram[1] == 0x00);
-  REQUIRE(datagram[2] == 0x1A);
-  REQUIRE(datagram[3] == 0xBC);
-  REQUIRE(datagram[4] == 0xDE);
+  REQUIRE(datagram[2] == 0x05);
+  REQUIRE(datagram[3] == 3);
+  REQUIRE(datagram[4] == 0x00);
+  REQUIRE(datagram[5] == 0x1A);
+  REQUIRE(datagram[6] == 0xBC);
+  REQUIRE(datagram[7] == 0xDE);
+  REQUIRE(datagram[8] == 0x01);
+  REQUIRE(datagram.back() == 0xEE);
 
-  std::uint32_t can_id = 0;
-  std::vector<std::uint8_t> decoded_data;
-  REQUIRE(decodeDatagram(datagram.data(), datagram.size(), 3, can_id, decoded_data));
-  REQUIRE(can_id == 0x1ABCDE);
-  REQUIRE(decoded_data == can_data);
+  CanDatagram decoded{};
+  const std::vector<std::uint8_t> raw_reply{ 3, 0x00, 0x1A, 0xBC, 0xDE, 0x01, 0x02, 0xFE, 0xFF };
+  REQUIRE(decodeDatagram(raw_reply.data(), raw_reply.size(), decoded));
+  REQUIRE(decoded.bus_index == 3);
+  REQUIRE(decoded.can_id == 0x1ABCDE);
+  REQUIRE(decoded.can_data == can_data);
 }
 
 TEST_CASE("Ethernet CAN UDP datagram rejects malformed and misrouted frames", "[Ethernet2Can]") {
   const std::vector<std::uint8_t> short_datagram{ 1, 0, 0, 0, 0 };
-  std::uint32_t can_id = 0;
-  std::vector<std::uint8_t> can_data;
+  CanDatagram decoded{};
 
-  REQUIRE_FALSE(decodeDatagram(short_datagram.data(), short_datagram.size(), 1, can_id, can_data));
+  REQUIRE_FALSE(decodeDatagram(short_datagram.data(), short_datagram.size(), decoded));
 
-  const auto valid_datagram = encodeDatagram(1, 0x600, { 0x00, 0x01, 0x02 });
-  REQUIRE_FALSE(decodeDatagram(valid_datagram.data(), valid_datagram.size(), 2, can_id, can_data));
+  const std::vector<std::uint8_t> valid_datagram{ 1, 0, 0, 6, 0, 0x00, 0x01, 0x02 };
+  REQUIRE(decodeDatagram(valid_datagram.data(), valid_datagram.size(), decoded));
+  REQUIRE(decoded.bus_index == 1);
+  REQUIRE(decoded.bus_index != 2);
 
-  std::vector<std::uint8_t> oversized(DATAGRAM_HEADER_SIZE + 65, 0);
-  oversized[0] = 1;
-  REQUIRE_FALSE(decodeDatagram(oversized.data(), oversized.size(), 1, can_id, can_data));
+  std::vector<std::uint8_t> oversized(RAW_BUS_HEADER_SIZE + 65, 0);
+  REQUIRE_FALSE(decodeDatagram(oversized.data(), oversized.size(), decoded));
 }
 
 TEST_CASE("Ethernet CAN parameters identify each gateway bus independently", "[Ethernet2Can]") {

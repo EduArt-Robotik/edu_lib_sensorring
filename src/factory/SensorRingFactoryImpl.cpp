@@ -463,6 +463,8 @@ SensorRingFactoryImpl::EnumerationMap SensorRingFactoryImpl::enumerate() {
       discovery.addInterface(*params);
     } else if (const auto* params = dynamic_cast<const com::UsbTingoParams*>(iface_cfg.params.get())) {
       discovery.addInterface(*params);
+    } else if (const auto* params = dynamic_cast<const com::Ethernet2CanParams*>(iface_cfg.params.get())) {
+      discovery.addInterface(*params);
     }
   }
 

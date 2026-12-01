@@ -105,17 +105,17 @@ struct SENSORRING_BASE_EXPORT UsbTingoParams : CanParams {
  * @struct Ethernet2CanParams
  * @brief Configuration for one CAN bus routed through an Ethernet gateway.
  *
- * Each CAN bus uses a separate UDP interface and bus index. Replies are sent
- * to the local UDP port from which the request originated.
+ * Each CAN bus is represented by a separate interface and bus index. CAN buses
+ * using the same gateway, gateway port, and local port share one UDP socket.
  */
 struct SENSORRING_BASE_EXPORT Ethernet2CanParams : CanParams {
   /// IPv4 address or hostname of the Ethernet gateway.
   std::string host;
 
   /// UDP port on the gateway.
-  unsigned short port = 5000;
+  unsigned short port = 1234;
 
-  /// Local UDP port; zero lets the operating system choose an ephemeral port.
+  /// Local UDP port; zero lets the operating system choose one shared ephemeral port.
   unsigned short local_port = 0;
 
   /// CAN bus index understood by the gateway.

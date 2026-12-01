@@ -70,12 +70,16 @@ factory.addInterface(front_bus);
 factory.addInterface(rear_bus);
 ```
 
-Each UDP datagram contains the CAN bus index (1 byte), CAN identifier (4 bytes,
-big-endian), then the CAN FD frame data. The sensor-ring transport payload is
-encoded in that CAN data using the same codec as SocketCAN and USBtingo. Replies
-are received on the local UDP port used for the outgoing datagram; configure
-`local_port` when a fixed host port is required (it defaults to an OS-assigned
-ephemeral port).
+Outgoing UDP datagrams use the gateway envelope: `0xFF`, sequence, command
+(`0x05`), CAN bus index, CAN identifier (4 bytes, big-endian), CAN FD frame
+data, and `0xEE`. The sensor-ring transport payload is encoded in the CAN data
+using the same codec as SocketCAN and USBtingo. Incoming datagrams contain the
+CAN bus index, CAN identifier (4 bytes, big-endian), and CAN data, and are
+routed to the corresponding interface by bus index.
+
+Bus interfaces that use the same gateway, gateway port, and `local_port` share
+one UDP socket. `local_port` defaults to an OS-assigned ephemeral port, shared
+by all buses on that gateway.
 
 The returned `SensorRing` is passed to the `MeasurementManager` as before:
 

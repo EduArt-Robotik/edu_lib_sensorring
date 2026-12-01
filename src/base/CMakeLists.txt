@@ -17,6 +17,7 @@ target_sources(sensorring_base PRIVATE
   ../interface/ComEndpoint.cpp
   ../interface/can/CanInterface.cpp
   ../interface/can/ethernet/Ethernet2Can.cpp
+  ../interface/can/ethernet/Ethernet2CanTransport.cpp
   ../logger/Logger.cpp
   ../logger/LogVerbosity.cpp
   ../board/BoardDiscovery.cpp

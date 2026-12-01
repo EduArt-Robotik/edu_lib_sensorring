@@ -11,6 +11,7 @@
 #endif
 
 #include "can/ethernet/Ethernet2Can.hpp"
+#include "can/ethernet/Ethernet2CanTransport.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -102,8 +103,7 @@ ComInterface* ComManager::getInterface(com::ComInterfaceID id, bool create_if_un
         logger::Logger::getInstance()->log(logger::LogVerbosity::Exception, "Invalid Ethernet CAN interface identifier.");
         return nullptr;
       }
-      _interfaces.emplace_back(std::make_unique<Ethernet2Can>(params));
-      break;
+      return getInterface(params);
     }
 
   case InterfaceType::Undefined:
@@ -185,7 +185,7 @@ ComInterface* ComManager::getInterface(const com::Ethernet2CanParams& params) {
   if (it != _interfaces.end())
     return it->get();
 
-  _interfaces.emplace_back(std::make_unique<Ethernet2Can>(params));
+  _interfaces.emplace_back(std::make_unique<Ethernet2Can>(params, Ethernet2CanTransport::getShared(params)));
   return _interfaces.back().get();
 }
 

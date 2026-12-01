@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <sensorring_transport/MessageAssembler.hpp>
 #include <sensorring_transport/MessageReassembler.hpp>
 #include <string>
 #include <vector>
 
 #include "interface/can/CanInterface.hpp"
+#include "interface/can/ethernet/Ethernet2CanTransport.hpp"
 
 namespace eduart {
 namespace sensorring {
@@ -17,7 +19,7 @@ namespace com {
  */
 class Ethernet2Can : public CanInterface {
 public:
-  explicit Ethernet2Can(const Ethernet2CanParams& params);
+  Ethernet2Can(const Ethernet2CanParams& params, std::shared_ptr<Ethernet2CanTransport> transport);
   ~Ethernet2Can() override;
 
   bool send(ComEndpoint target, std::uint8_t command, const std::vector<std::uint8_t>& data) override;
@@ -27,10 +29,10 @@ public:
 
 private:
   bool listener() override;
-  bool sendCanFrame(std::uint32_t can_id, const std::vector<std::uint8_t>& data);
 
   Ethernet2CanParams _ethernet_params;
-  std::intptr_t _socket;
+  std::shared_ptr<Ethernet2CanTransport> _transport;
+  bool _bus_registered;
   sensorring::transport::MessageAssembler _assembler;
   sensorring::transport::MessageReassembler _reassembler;
 };
