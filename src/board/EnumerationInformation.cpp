@@ -53,6 +53,26 @@ bool CommitHash::operator=(const std::uint32_t& other) noexcept {
 
 namespace board {
 
+namespace {
+
+SensorBoardType decodeBoardType(std::uint8_t value) {
+  // Board type codes from the firmware's enumeration response.
+  switch (value) {
+  case 0x00:
+    return SensorBoardType::Sidepanel;
+  case 0x01:
+    return SensorBoardType::Headlight;
+  case 0x02:
+    return SensorBoardType::Taillight;
+  case 0x03:
+    return SensorBoardType::Minipanel;
+  default:
+    return SensorBoardType::Undefined;
+  }
+}
+
+} // namespace
+
 std::string toString(ConnectionState state) {
   switch (state) {
   case ConnectionState::Undefined:
@@ -96,7 +116,7 @@ EnumerationInformation EnumerationInformation::fromBuffer(const std::vector<uint
   EnumerationInformation info;
   if (buffer.size() >= 11) {
     info.idx            = static_cast<unsigned int>(buffer[0]);
-    info.type           = static_cast<SensorBoardType>(buffer[1]);
+    info.type           = decodeBoardType(buffer[1]);
     info.version        = Version{ buffer[2], buffer[3], buffer[4] };
     info.hash           = ByteOperations::readUint32(buffer, 5);
     info.device_options = ByteOperations::readUint16(buffer, 9);

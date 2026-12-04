@@ -25,15 +25,15 @@ namespace device {
  * @brief Supported resolution modes of the TMF8829 sensor.
  */
 enum class ResolutionMode : std::uint8_t {
-  Res8x8               = 0,
-  Res8x8LongRange      = 1,
-  Res8x8HighAccuracy   = 2,
-  Res16x16             = 3,
-  Res16x16HighAccuracy = 4,
-  Res32x32             = 5,
-  Res32x32HighAccuracy = 6,
-  Res48x32             = 7,
-  Res48x32HighAccuracy = 8
+  Res8x8,
+  Res8x8LongRange,
+  Res8x8HighAccuracy,
+  Res16x16,
+  Res16x16HighAccuracy,
+  Res32x32,
+  Res32x32HighAccuracy,
+  Res48x32,
+  Res48x32HighAccuracy
 };
 
 /**

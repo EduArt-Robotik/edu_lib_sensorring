@@ -166,7 +166,7 @@ TEST_CASE("Light configuration sends both thresholds before mode and reapplies a
     REQUIRE(interface.messages[3].command == ws2812b::PARAMETER_GET_MAX_BRIGHTNESS);
     REQUIRE(interface.messages[3].payload.empty());
     REQUIRE(interface.messages[4].command == ws2812b::SET_LED_MODE);
-    REQUIRE(interface.messages[4].payload == std::vector<std::uint8_t>{ static_cast<std::uint8_t>(device::LightMode::MapDistance), 1, 2, 3 });
+    REQUIRE(interface.messages[4].payload == std::vector<std::uint8_t>{ 0x0B, 1, 2, 3 });
     interface.lower_m    = 0.1F;
     interface.upper_m    = 0.5F;
     interface.brightness = 50;
