@@ -1,6 +1,7 @@
 #include "device/depth/tmf8829/TMF8829_DeviceImpl.hpp"
 
 #include <chrono>
+#include <optional>
 #include <sensorring_transport/Protocol.hpp>
 #include <string>
 #include <thread>
@@ -23,6 +24,47 @@ namespace eduart {
 namespace sensorring {
 
 namespace device {
+
+namespace {
+
+using ProtocolResolution = transport::protocol::tmf8829::Resolution;
+
+struct ResolutionMapping {
+  ResolutionMode mode;
+  ProtocolResolution protocol;
+};
+
+constexpr ResolutionMapping resolution_mappings[] = {
+  { ResolutionMode::Res8x8,               ProtocolResolution::Res8x8               },
+  { ResolutionMode::Res8x8LongRange,      ProtocolResolution::Res8x8LongRange      },
+  { ResolutionMode::Res8x8HighAccuracy,   ProtocolResolution::Res8x8HighAccuracy   },
+  { ResolutionMode::Res16x16,             ProtocolResolution::Res16x16             },
+  { ResolutionMode::Res16x16HighAccuracy, ProtocolResolution::Res16x16HighAccuracy },
+  { ResolutionMode::Res32x32,             ProtocolResolution::Res32x32             },
+  { ResolutionMode::Res32x32HighAccuracy, ProtocolResolution::Res32x32HighAccuracy },
+  { ResolutionMode::Res48x32,             ProtocolResolution::Res48x32             },
+  { ResolutionMode::Res48x32HighAccuracy, ProtocolResolution::Res48x32HighAccuracy },
+};
+
+std::optional<ProtocolResolution> encodeResolutionMode(ResolutionMode mode) {
+  for (const auto& mapping : resolution_mappings) {
+    if (mapping.mode == mode) {
+      return mapping.protocol;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<ResolutionMode> decodeResolutionMode(std::uint8_t value) {
+  for (const auto& mapping : resolution_mappings) {
+    if (static_cast<std::uint8_t>(mapping.protocol) == value) {
+      return mapping.mode;
+    }
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 TMF8829_DeviceImpl::TMF8829_DeviceImpl(TMF8829_Device& parent, TMF8829_Params params, com::ComInterface*, unsigned int)
     : _got_update(false)
@@ -48,17 +90,13 @@ bool TMF8829_DeviceImpl::isParamCombinationValid(const TMF8829_Params& params) c
 }
 
 bool TMF8829_DeviceImpl::setResolutionMode(ResolutionMode mode) {
+  const auto protocol_mode = encodeResolutionMode(mode);
   TMF8829_Params proposed  = _params;
   proposed.resolution_mode = mode;
-  bool success             = isParamCombinationValid(proposed);
-
-  if (success) {
-    success &= _parent._interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_parent._hw_idx + 1), devbyte::TMF8829 }, PARAMETER_CONFIG_SET_RESOLUTION, { static_cast<std::uint8_t>(mode) });
-
-    ResolutionMode current_mode;
-    success &= getResolutionMode(current_mode);
-    success &= (current_mode == mode);
-  }
+  ResolutionMode current_mode;
+  const bool success = protocol_mode && isParamCombinationValid(proposed)
+                       && _parent._interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_parent._hw_idx + 1), devbyte::TMF8829 }, PARAMETER_CONFIG_SET_RESOLUTION, { static_cast<std::uint8_t>(*protocol_mode) })
+                       && getResolutionMode(current_mode) && current_mode == mode;
 
   if (success) {
     _parent.updateResolution(tmf8829::FOV_X_DEG, tmf8829::FOV_Y_DEG, getXResolution(mode), getYResolution(mode));
@@ -428,9 +466,11 @@ void TMF8829_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint sou
     return;
 
   case PARAMETER_CONFIG_GET_RESOLUTION: {
-    if (data.size() >= 1) {
-      _params.resolution_mode = static_cast<ResolutionMode>(data[0]);
-      _got_update             = true;
+    if (!data.empty()) {
+      if (const auto mode = decodeResolutionMode(data[0])) {
+        _params.resolution_mode = *mode;
+        _got_update             = true;
+      }
     }
     return;
   }

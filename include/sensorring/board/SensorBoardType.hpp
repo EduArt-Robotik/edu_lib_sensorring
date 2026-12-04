@@ -22,15 +22,13 @@ namespace board {
 /**
  * @enum SensorBoardType
  * @brief Hardware variant of a sensor board.
- *
- * The numeric values match the board-type field reported by the sensor board firmware during enumeration.
  */
 enum class SensorBoardType {
-  Sidepanel = 0x00, ///< Sidepanel board.
-  Headlight = 0x01, ///< Headlight board.
-  Taillight = 0x02, ///< Taillight board.
-  Minipanel = 0x03, ///< Minipanel board.
-  Undefined = 0xff  ///< Board type could not be determined.
+  Sidepanel, ///< Sidepanel board.
+  Headlight, ///< Headlight board.
+  Taillight, ///< Taillight board.
+  Minipanel, ///< Minipanel board.
+  Undefined  ///< Board type could not be determined.
 };
 
 /**

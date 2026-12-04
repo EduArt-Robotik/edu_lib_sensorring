@@ -1,5 +1,6 @@
 #include "sensorring/board/SensorBoard.hpp"
 
+#include <optional>
 #include <sensorring_transport/Protocol.hpp>
 
 #include "interface/ComManager.hpp"
@@ -15,6 +16,36 @@ namespace eduart {
 namespace sensorring {
 
 namespace board {
+
+namespace {
+
+using ProtocolOrientation = transport::protocol::sensor_board::Orientation;
+
+std::optional<ProtocolOrientation> encodeOrientation(Orientation orientation) {
+  switch (orientation) {
+  case Orientation::None:
+    return ProtocolOrientation::None;
+  case Orientation::Left:
+    return ProtocolOrientation::Left;
+  case Orientation::Right:
+    return ProtocolOrientation::Right;
+  }
+  return std::nullopt;
+}
+
+std::optional<Orientation> decodeOrientation(std::uint8_t value) {
+  switch (static_cast<ProtocolOrientation>(value)) {
+  case ProtocolOrientation::None:
+    return Orientation::None;
+  case ProtocolOrientation::Left:
+    return Orientation::Left;
+  case ProtocolOrientation::Right:
+    return Orientation::Right;
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 SensorBoard::SensorBoard(SensorBoardParams params, com::ComInterfaceID interface, unsigned int idx, std::vector<std::unique_ptr<device::Device> > devices)
     : _idx(idx)
@@ -79,26 +110,26 @@ bool SensorBoard::configure() {
 }
 
 bool SensorBoard::setOrientation(Orientation orientation) {
-  bool success = _interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_idx + 1), devbyte::BOARD }, PARAMETER_SET_ORIENTATION, { static_cast<std::uint8_t>(orientation) });
-
+  const auto wire_orientation = encodeOrientation(orientation);
   Orientation current_orientation;
-  success &= getOrientation(current_orientation);
-  success &= (current_orientation == orientation);
+  const bool success = wire_orientation && _interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_idx + 1), devbyte::BOARD }, PARAMETER_SET_ORIENTATION, { static_cast<std::uint8_t>(*wire_orientation) })
+                       && getOrientation(current_orientation) && current_orientation == orientation;
 
   if (success) {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set orientation on board " + std::to_string(_idx) + " to " + toString(orientation));
   } else {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Exception, "Failed to set orientation on board " + std::to_string(_idx) + " to " + toString(orientation) + ".");
-    // return false;
   }
 
-  return true;
+  return success;
 }
 
 bool SensorBoard::getOrientation(Orientation& orientation) {
   _got_update = false;
 
-  _interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_idx + 1), devbyte::BOARD }, PARAMETER_GET_ORIENTATION, {});
+  if (!_interface->send(com::ComEndpoint{ com::Direction::Input, static_cast<std::uint8_t>(_idx + 1), devbyte::BOARD }, PARAMETER_GET_ORIENTATION, {})) {
+    return false;
+  }
   auto now = std::chrono::steady_clock::now();
 
   while (!_got_update && std::chrono::steady_clock::now() - now < GET_PARAMETER_TIMEOUT) {
@@ -106,13 +137,14 @@ bool SensorBoard::getOrientation(Orientation& orientation) {
   }
 
   if (_got_update) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got orientation update on board " + std::to_string(_idx) + ": orientation " + toString(_params.orientation));
+    RecursiveLock lock(_com_mutex);
+    orientation = _reported_orientation;
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got orientation update on board " + std::to_string(_idx) + ": orientation " + toString(orientation));
   } else {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get orientation on board " + std::to_string(_idx));
     return false;
   }
 
-  orientation = _params.orientation;
   return true;
 }
 
@@ -124,7 +156,7 @@ void SensorBoard::cmdEnumerateBoards(com::ComInterfaceID interface) {
   BoardDiscovery::cmdEnumerateBoards(interface);
 }
 
-void SensorBoard::comCallback([[maybe_unused]] const com::ComEndpoint source, std::uint8_t command, const std::vector<uint8_t>& data) {
+void SensorBoard::comCallback(const com::ComEndpoint source, std::uint8_t command, const std::vector<uint8_t>& data) {
 
   switch (command) {
   case sensor_board::ACTIVE_DEVICE_RESPONSE:
@@ -144,10 +176,12 @@ void SensorBoard::comCallback([[maybe_unused]] const com::ComEndpoint source, st
     }
     return;
   case PARAMETER_GET_ORIENTATION: {
-    if (data.size() >= 1) {
-      RecursiveLock lock(_com_mutex);
-      _params.orientation = static_cast<Orientation>(data[0]);
-      _got_update         = true;
+    if (source.boardAddress == _idx + 1 && !data.empty()) {
+      if (const auto orientation = decodeOrientation(data[0])) {
+        RecursiveLock lock(_com_mutex);
+        _reported_orientation = *orientation;
+        _got_update           = true;
+      }
     }
     return;
   }

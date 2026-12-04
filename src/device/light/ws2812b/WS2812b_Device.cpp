@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <sensorring_transport/Protocol.hpp>
 #include <thread>
 
@@ -19,6 +20,40 @@ namespace sensorring {
 namespace device {
 
 namespace {
+
+using ProtocolLightMode = transport::protocol::ws2812b::Mode;
+
+std::optional<ProtocolLightMode> encodeLightMode(LightMode mode) {
+  switch (mode) {
+  case LightMode::Off:
+    return ProtocolLightMode::LightsOff;
+  case LightMode::Dimmed:
+    return ProtocolLightMode::DimLight;
+  case LightMode::HighBeam:
+    return ProtocolLightMode::HighBeam;
+  case LightMode::FlashAll:
+    return ProtocolLightMode::FlashAll;
+  case LightMode::FlashLeft:
+    return ProtocolLightMode::FlashLeft;
+  case LightMode::FlashRight:
+    return ProtocolLightMode::FlashRight;
+  case LightMode::Pulsation:
+    return ProtocolLightMode::Pulsation;
+  case LightMode::Rotation:
+    return ProtocolLightMode::Rotation;
+  case LightMode::Running:
+    return ProtocolLightMode::Running;
+  case LightMode::MapDistance:
+    return ProtocolLightMode::DistanceMap;
+  case LightMode::FixedColor:
+    return ProtocolLightMode::FixedColor;
+  case LightMode::PulsationColor:
+    return ProtocolLightMode::PulsationColor;
+  case LightMode::IndividualColor:
+    return ProtocolLightMode::IndividualColor;
+  }
+  return std::nullopt;
+}
 
 bool distanceMatches(double actual, double requested) {
   // Allow float32 rounding
@@ -175,13 +210,18 @@ bool WS2812b_Device::requestParameter(std::uint8_t command, std::vector<uint8_t>
 }
 
 void WS2812b_Device::setLight(LightMode mode, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+  const auto protocol_mode = encodeLightMode(mode);
+  if (!protocol_mode) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Unsupported WS2812B light mode on board " + std::to_string(getDeviceID().index));
+    return;
+  }
   _last_setting = { mode, r, g, b };
 
-  auto* iface     = _interface;
-  auto board_addr = static_cast<std::uint8_t>(_hw_idx + 1);
-  execute("setLight", [mode, r, g, b, iface, board_addr]() {
-    std::uint8_t mode_cmd       = static_cast<uint8_t>(mode);
-    std::vector<uint8_t> tx_buf = { mode_cmd, r, g, b };
+  auto* iface          = _interface;
+  auto board_addr      = static_cast<std::uint8_t>(_hw_idx + 1);
+  const auto mode_byte = static_cast<std::uint8_t>(*protocol_mode);
+  execute("setLight", [mode_byte, r, g, b, iface, board_addr]() {
+    std::vector<uint8_t> tx_buf = { mode_byte, r, g, b };
     iface->send(com::ComEndpoint{ com::Direction::Input, board_addr, devbyte::WS2812B }, SET_LED_MODE, tx_buf);
   });
 }
