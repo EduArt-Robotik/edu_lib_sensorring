@@ -133,6 +133,7 @@ private:
   com::ComInterface* _interface;
   mutable RecursiveMutex _com_mutex;
   subscription::Subscription _com_subscription;
+  Orientation _reported_orientation = Orientation::None;
 };
 
 } // namespace board
