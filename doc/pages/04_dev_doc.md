@@ -101,7 +101,7 @@ The state machine initializes the system and then runs a recurring, tick-based m
 
 1. **Initialization**: Reset boards, synchronize lights, configure interfaces and devices, then prepare the scheduler.
 2. **Measurement ticks**: Wait for pending operations, trigger devices due for measurement, fetch completed results, execute queued device actions, and advance to the next tick.
-3. **Recovery**: Handle measurement or communication errors and attempt recovery when enabled by `ManagerParams::repair_errors`.
+3. **Recovery**: Handle measurement or communication errors and attempt recovery when enabled by `ManagerParams::repair_errors`. If interface or device configuration fails, the manager retries the configuration sequence every second and resumes the measurement loop after it succeeds.
 
 The state machine can run either:
 - In an internal thread via `startMeasuring()` / `stopMeasuring()`

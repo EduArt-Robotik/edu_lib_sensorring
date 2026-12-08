@@ -91,6 +91,7 @@ private:
     sync_lights,
     configure_interfaces,
     configure_devices,
+    configuration_wait, ///< Retry configuration after temporary communication loss.
     pre_loop_init,
 
     // Tick-based measurement loop (each sub-phase returns immediately when waiting)

@@ -54,6 +54,7 @@ private:
   static constexpr std::chrono::milliseconds GET_PARAMETER_SLEEP   = 10ms;
   static constexpr std::chrono::milliseconds GET_PARAMETER_TIMEOUT = 100ms;
 
+  bool waitForUpdate();
   void comCallback(const com::ComEndpoint source, std::uint8_t command, const std::vector<uint8_t>& data);
 
   bool _got_update;

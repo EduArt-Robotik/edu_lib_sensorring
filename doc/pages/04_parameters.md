@@ -35,7 +35,7 @@ factory.setDefaultDeviceParams(light_params);
 | Field | Default | Description |
 |:------|:--------|:------------|
 | `timeout` | `1000 ms` | Timeout for individual sensor operations before the error handler is called. |
-| `repair_errors` | `true` | Enables automatic recovery from communication and timing errors. When `false`, the manager shuts down when an error is detected. |
+| `repair_errors` | `true` | Enables automatic recovery from communication and timing errors, including retrying failed interface/device configuration every second until it succeeds. When `false`, the manager shuts down when an error is detected. |
 
 ## Communication Interfaces
 

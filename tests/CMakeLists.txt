@@ -3,6 +3,7 @@ include(Catch)
 
 add_executable(sensorring_base_tests
   unit/test_BoardDiscovery.cpp
+  unit/test_CanInterface.cpp
   unit/test_ComEndpoint.cpp
   unit/test_Ethernet2CanFrame.cpp
   unit/test_Ethernet2CanTransport.cpp

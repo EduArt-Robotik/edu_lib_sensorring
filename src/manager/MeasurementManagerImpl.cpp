@@ -287,6 +287,7 @@ std::chrono::steady_clock::duration MeasurementManagerImpl::computeWorkerIdleWai
 
   switch (_phase) {
   case Phase::reset_sensors_wait:
+  case Phase::configuration_wait:
   case Phase::error_comm_wait:
     return clampTimerWait(_phase_deadline);
 
@@ -351,8 +352,17 @@ bool MeasurementManagerImpl::runPhase() {
     if (success) {
       _phase = Phase::configure_devices;
     } else {
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to configure at least one interface after reset.");
-      _phase = Phase::shutdown;
+      if (!_params.repair_errors) {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to configure at least one interface after reset.");
+        _phase = Phase::shutdown;
+      } else {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "Failed to configure at least one interface after reset. Retrying in 1 second.");
+        if (_manager_state != ManagerState::Error) {
+          notifyState(ManagerState::Error);
+        }
+        _phase_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        _phase          = Phase::configuration_wait;
+      }
     }
     return true;
   }
@@ -372,9 +382,26 @@ bool MeasurementManagerImpl::runPhase() {
     if (success) {
       _phase = Phase::pre_loop_init;
     } else {
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to configure at least one device after reset.");
-      _phase = Phase::shutdown;
+      if (!_params.repair_errors) {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to configure at least one device after reset.");
+        _phase = Phase::shutdown;
+      } else {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "Failed to configure at least one device after reset. Retrying configuration in 1 second.");
+        if (_manager_state != ManagerState::Error) {
+          notifyState(ManagerState::Error);
+        }
+        _phase_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        _phase          = Phase::configuration_wait;
+      }
     }
+    return true;
+  }
+
+  case Phase::configuration_wait: {
+    if (std::chrono::steady_clock::now() < _phase_deadline) {
+      return false;
+    }
+    _phase = Phase::configure_interfaces;
     return true;
   }
 

@@ -56,11 +56,11 @@ bool CanInterface::setParams(const CanParams& params) {
     return false;
 
   if (!setBrs(params.respond_with_brs)) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Trying fallback with SocketCAN BRS disabled on interface " + _id.name + ".");
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Trying fallback with CAN BRS disabled on interface " + _id.name + ".");
     if (!setBrs(false)) {
       return false;
     } else {
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "Setting SocketCAN BRS enable on interface " + _id.name + " failed. Restored communication with BRS turned off.");
+      logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "Setting CAN BRS enable on interface " + _id.name + " failed. Restored communication with BRS turned off.");
     }
   }
   return true;
@@ -77,12 +77,18 @@ bool CanInterface::getParams(CanParams& params) {
   if (!getBrs(params.respond_with_brs))
     return false;
 
-  params = _params;
+  {
+    LockGuard lock(_param_mutex);
+    params = _params;
+  }
   return true;
 }
 
 bool CanInterface::setBrs(bool enable) {
-  send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_BRS, { static_cast<std::uint8_t>(enable) });
+  if (!send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_BRS, { static_cast<std::uint8_t>(enable) })) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN BRS configuration on interface " + _id.name);
+    return false;
+  }
   std::this_thread::sleep_for(SET_PARAMETER_DELAY); // MCU may need to restart CAN controller after changing BRS setting, wait a bit before trying to fetch the parameter again.
 
   bool currentBrs = false;
@@ -90,9 +96,9 @@ bool CanInterface::setBrs(bool enable) {
   success &= (currentBrs == enable);
 
   if (success) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set SocketCAN BRS enable on interface " + _id.name + ": " + (currentBrs ? "true" : "false"));
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set CAN BRS enable on interface " + _id.name + ": " + (currentBrs ? "true" : "false"));
   } else {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to set SocketCAN BRS on interface " + _id.name);
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to set CAN BRS on interface " + _id.name);
     return false;
   }
 
@@ -100,116 +106,149 @@ bool CanInterface::setBrs(bool enable) {
 }
 
 bool CanInterface::getBrs(bool& enable) {
-  _got_update = false;
-
-  send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_BRS, {});
-
-  auto now = std::chrono::steady_clock::now();
-  while (!_got_update && std::chrono::steady_clock::now() - now < GET_PARAMETER_TIMEOUT) {
-    std::this_thread::sleep_for(GET_PARAMETER_SLEEP);
+  {
+    LockGuard lock(_param_mutex);
+    _got_update = false;
   }
 
-  if (_got_update) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got SocketCAN BRS enable update on interface " + _id.name + ": " + (_params.respond_with_brs ? "true" : "false"));
-  } else {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get SocketCAN BRS enable on interface " + _id.name);
+  if (!send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_BRS, {})) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN BRS query on interface " + _id.name);
     return false;
   }
 
-  enable = _params.respond_with_brs;
+  if (!waitForUpdate()) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get CAN BRS enable on interface " + _id.name);
+    return false;
+  }
+
+  {
+    LockGuard lock(_param_mutex);
+    enable = _params.respond_with_brs;
+  }
+  logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got CAN BRS enable update on interface " + _id.name + ": " + (enable ? "true" : "false"));
   return true;
 }
 
 bool CanInterface::setDataRate(unsigned int data_rate) {
   if (!(data_rate == 0) && (data_rate < 1000000 || data_rate > 8000000)) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Invalid SocketCAN data rate value on interface " + _id.name + ": " + std::to_string(data_rate) + ". Must be between 1000000 and 8000000.");
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Invalid CAN data rate value on interface " + _id.name + ": " + std::to_string(data_rate) + ". Must be between 1000000 and 8000000.");
     return false;
   }
 
-  send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_DATA_RATE, ByteOperations::toBytes(data_rate));
+  if (!send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_DATA_RATE, ByteOperations::toBytes(data_rate))) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN data rate configuration on interface " + _id.name);
+    return false;
+  }
   std::this_thread::sleep_for(SET_PARAMETER_DELAY); // MCU has to restart CAN controller after changing bitrate, wait a bit before trying to fetch the parameter again.
 
   unsigned int currentDataRate = 0;
   bool success                 = getDataRate(currentDataRate);
-  success &= (data_rate == 0) || (currentDataRate == data_rate);
+  if (!success) {
+    return false;
+  }
+  success = (data_rate == 0) || (currentDataRate == data_rate);
 
   if (success) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set SocketCAN data rate on interface " + _id.name + " to " + std::to_string(currentDataRate));
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set CAN data rate on interface " + _id.name + " to " + std::to_string(currentDataRate));
   } else {
     logger::Logger::getInstance()->log(
         logger::LogVerbosity::Warning,
-        "Failed to set SocketCAN data rate on interface " + _id.name + " to " + std::to_string(data_rate) + ". Actual value is " + std::to_string(currentDataRate) + ". May be due to quantization, check returned value manually.");
-    // return false;
+        "Failed to set CAN data rate on interface " + _id.name + " to " + std::to_string(data_rate) + ". Actual value is " + std::to_string(currentDataRate) + ". May be due to quantization, check returned value manually.");
   }
 
   return true;
 }
 
 bool CanInterface::getDataRate(unsigned int& data_rate) {
-  _got_update = false;
-
-  send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_DATA_RATE, {});
-
-  auto now = std::chrono::steady_clock::now();
-  while (!_got_update && std::chrono::steady_clock::now() - now < GET_PARAMETER_TIMEOUT) {
-    std::this_thread::sleep_for(GET_PARAMETER_SLEEP);
+  {
+    LockGuard lock(_param_mutex);
+    _got_update = false;
   }
 
-  if (_got_update) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got SocketCAN data rate update on interface " + _id.name + ": " + std::to_string(_params.data_bitrate));
-  } else {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get SocketCAN data rate on interface " + _id.name);
+  if (!send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_DATA_RATE, {})) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN data rate query on interface " + _id.name);
     return false;
   }
 
-  data_rate = _params.data_bitrate;
+  if (!waitForUpdate()) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get CAN data rate on interface " + _id.name);
+    return false;
+  }
+
+  {
+    LockGuard lock(_param_mutex);
+    data_rate = _params.data_bitrate;
+  }
+  logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got CAN data rate update on interface " + _id.name + ": " + std::to_string(data_rate));
   return true;
 }
 
 bool CanInterface::setDataSamplePoint(float data_sample_point) {
   if (data_sample_point < 0.0f || data_sample_point > 1.0f) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Invalid SocketCAN data sample point value on interface " + _id.name + ": " + std::to_string(data_sample_point) + ". Must be between 0 and 1.");
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Invalid CAN data sample point value on interface " + _id.name + ": " + std::to_string(data_sample_point) + ". Must be between 0 and 1.");
     return false;
   }
 
-  send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_SAMPLE_POINT, ByteOperations::toBytes(data_sample_point));
+  if (!send(com::ComEndpoint{ com::Direction::Input, com::ComEndpoint::BROADCAST, devbyte::BOARD }, PARAMETER_CANFD_SET_SAMPLE_POINT, ByteOperations::toBytes(data_sample_point))) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN data sample point configuration on interface " + _id.name);
+    return false;
+  }
   std::this_thread::sleep_for(SET_PARAMETER_DELAY); // MCU has to restart CAN controller after changing sample point, wait a bit before trying to fetch the parameter again.
 
   float currentDataSamplePoint = 0.0f;
   bool success                 = getDataSamplePoint(currentDataSamplePoint);
-  success &= (data_sample_point == 0) || (currentDataSamplePoint == data_sample_point);
+  if (!success) {
+    return false;
+  }
+  success = (data_sample_point == 0) || (currentDataSamplePoint == data_sample_point);
 
   if (success) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set SocketCAN data sample point on interface " + _id.name + " to " + std::to_string(currentDataSamplePoint));
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Set CAN data sample point on interface " + _id.name + " to " + std::to_string(currentDataSamplePoint));
   } else {
     logger::Logger::getInstance()->log(
-        logger::LogVerbosity::Warning, "Failed to set SocketCAN data sample point on interface " + _id.name + " to " + std::to_string(data_sample_point) + ". Actual value is " + std::to_string(currentDataSamplePoint)
+        logger::LogVerbosity::Warning, "Failed to set CAN data sample point on interface " + _id.name + " to " + std::to_string(data_sample_point) + ". Actual value is " + std::to_string(currentDataSamplePoint)
                                            + ". May be due to quantization, check returned value manually.");
-    // return false;
   }
 
   return true;
 }
 
 bool CanInterface::getDataSamplePoint(float& data_sample_point) {
-  _got_update = false;
-
-  send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_SAMPLE_POINT, {});
-
-  auto now = std::chrono::steady_clock::now();
-  while (!_got_update && std::chrono::steady_clock::now() - now < GET_PARAMETER_TIMEOUT) {
-    std::this_thread::sleep_for(GET_PARAMETER_SLEEP);
+  {
+    LockGuard lock(_param_mutex);
+    _got_update = false;
   }
 
-  if (_got_update) {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got SocketCAN data sample point update on interface " + _id.name + ": " + std::to_string(_params.data_sample_point));
-  } else {
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get SocketCAN data sample point on interface " + _id.name);
+  if (!send(com::ComEndpoint{ com::Direction::Input, FIRST_BOARD_ADDRESS, devbyte::BOARD }, PARAMETER_CANFD_GET_SAMPLE_POINT, {})) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to send CAN data sample point query on interface " + _id.name);
     return false;
   }
 
-  data_sample_point = _params.data_sample_point;
+  if (!waitForUpdate()) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Failed to get CAN data sample point on interface " + _id.name);
+    return false;
+  }
+
+  {
+    LockGuard lock(_param_mutex);
+    data_sample_point = _params.data_sample_point;
+  }
+  logger::Logger::getInstance()->log(logger::LogVerbosity::Debug, "Got CAN data sample point update on interface " + _id.name + ": " + std::to_string(data_sample_point));
   return true;
+}
+
+bool CanInterface::waitForUpdate() {
+  const auto deadline = std::chrono::steady_clock::now() + GET_PARAMETER_TIMEOUT;
+  while (std::chrono::steady_clock::now() < deadline) {
+    {
+      LockGuard lock(_param_mutex);
+      if (_got_update) {
+        return true;
+      }
+    }
+    std::this_thread::sleep_for(GET_PARAMETER_SLEEP);
+  }
+  return false;
 }
 
 void CanInterface::comCallback(const com::ComEndpoint, std::uint8_t command, const std::vector<uint8_t>& data) {
