@@ -3,6 +3,14 @@
 
   "configurePresets": [
     {
+      "name": "Format",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/Format",
+      "cacheVariables": {
+        "SENSORRING_FORMAT_ONLY": "ON"
+      }
+    },
+    {
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
@@ -94,6 +102,11 @@
 
   "buildPresets": [
     {
+      "name": "Format",
+      "configurePreset": "Format",
+      "targets": ["format"]
+    },
+    {
       "name": "ReleaseUtils",
       "configurePreset": "ReleaseUtils"
     },
@@ -170,6 +183,19 @@
   ],
 
   "workflowPresets": [
+    {
+      "name": "Format",
+      "steps": [
+        {
+          "type": "configure",
+          "name": "Format"
+        },
+        {
+          "type": "build",
+          "name": "Format"
+        }
+      ]
+    },
     {
       "name": "ReleaseUtils",
       "steps": [
