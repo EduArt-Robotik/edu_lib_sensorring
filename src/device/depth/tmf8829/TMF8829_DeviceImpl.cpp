@@ -424,7 +424,9 @@ void TMF8829_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint sou
   switch (command) {
   case MEASUREMENT_RESPONSE:
     // "Measurement done" notification
-    _parent.setDataAvailableReady(true);
+    if (!data.empty() && _parent.acceptsDataAvailableResponse(data[0])) {
+      _parent.setDataAvailableReady(true);
+    }
     return;
 
   case PARAMETER_CONFIG_GET_RESOLUTION: {
@@ -484,6 +486,9 @@ void TMF8829_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint sou
   }
 
   case MEASUREMENT_TRANSMISSION_RESPONSE: {
+    if (!_parent.acceptsMeasurementResponse(data.empty() ? std::nullopt : std::optional<std::uint8_t>{ data[0] })) {
+      return;
+    }
     try {
       _parent._latest_measurement                    = TMF8829_Measurement::fromBuffer(data);
       _parent._latest_measurement.header.device_id   = _parent.getDeviceID();
@@ -494,7 +499,7 @@ void TMF8829_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint sou
       if (_parent._latest_measurement.header.state == device::DeviceState::Ok) {
         _parent.processRawMeasurement(_parent._latest_measurement.point_cloud);
       }
-      _parent.setMeasurementReady(true);
+      _parent.setMeasurementReady(_parent._latest_measurement.header.state == DeviceState::Ok);
       return;
     } catch (std::exception& e) {
       _parent.setMeasurementReady(false);

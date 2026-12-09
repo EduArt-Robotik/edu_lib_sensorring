@@ -444,6 +444,7 @@ DEFINE_DEVICE_CAST(Light)
     $result = PyLong_FromLongLong($1.count());
 }
 %rename(timeout_ms) eduart::sensorring::manager::ManagerParams::timeout;
+%rename(missed_cycle_warning_window_ms) eduart::sensorring::manager::ManagerParams::missed_cycle_warning_window;
 %include "sensorring/manager/ManagerParams.hpp"
 
 

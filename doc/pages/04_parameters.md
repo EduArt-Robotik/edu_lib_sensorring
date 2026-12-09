@@ -34,8 +34,23 @@ factory.setDefaultDeviceParams(light_params);
 
 | Field | Default | Description |
 |:------|:--------|:------------|
-| `timeout` | `1000 ms` | Timeout for individual sensor operations before the error handler is called. |
-| `repair_errors` | `true` | Enables automatic recovery from communication and timing errors. When `false`, the manager shuts down when an error is detected. |
+| `timeout` | `1000 ms` | Deadline for a measurement-ready wait or a fetch batch. |
+| `repair_errors` | `true` | Attempt recovery after a measurement failure escalates or an interface error is detected. If disabled, the manager shuts down on escalation. |
+| `missed_cycle_warning_fraction` | `0.1` | Warn when a sensor group misses more than 10% of its slots in the observation window. Set to `0` to shut down on the first missed slot or failed frame, even when `repair_errors` is enabled. Valid range is 0 through 1. |
+| `missed_cycle_warning_window` | `10000 ms` | Positive rolling observation window. Warnings require at least 20 slot outcomes in the window. Increase it for groups that run too slowly to reach 20 outcomes. In Python, set `missed_cycle_warning_window_ms` in milliseconds. |
+| `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or fetch failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
+
+Configured rates are scheduling targets. After an overrun, the manager skips
+elapsed slots and resumes on the schedule. It can still deliver a complete
+frame from a transfer that finishes after the next scheduled tick. Incomplete
+frames are dropped for the affected sensor group. A skipped slot contributes
+to the warning fraction. Only failed acquisitions or fetches contribute to
+the consecutive failure threshold.
+
+A warning reports the group's scheduled and achieved rates, skipped slots,
+failed frames, and most recent fetch duration. The warning clears when the
+missed fraction falls to 2% or half of the configured threshold, whichever is
+lower.
 
 ## Communication Interfaces
 

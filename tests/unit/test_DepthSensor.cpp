@@ -65,6 +65,20 @@ public:
   const std::vector<double>& lutY() const { return _lut_y; }
   const std::vector<double>& lutZ() const { return _lut_z; }
 
+  void receiveReady(std::uint8_t sequence) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (acceptsDataAvailableResponse(sequence)) {
+      setDataAvailableReady(true);
+    }
+  }
+
+  void receiveFrame(std::uint8_t sequence) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (acceptsMeasurementResponse(sequence)) {
+      setMeasurementReady(true);
+    }
+  }
+
   using DepthSensor::processRawMeasurement;
 
   void toPointCloud(const std::vector<double>& lut_x, const std::vector<double>& lut_y, PointCloud& pcl) {
@@ -99,6 +113,27 @@ TEST_CASE("Sensor measure and fetch share common completion handling", "[Sensor]
   REQUIRE(fetched.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
   sensor.setMeasurementReady(true);
   REQUIRE(fetched.get());
+}
+
+TEST_CASE("An abandoned fetch cannot complete a later sequenced fetch", "[Sensor]") {
+  using namespace std::chrono_literals;
+  MockDepthSensor sensor;
+
+  auto abandoned   = sensor.fetch(37);
+  auto acquisition = sensor.measure(38);
+  sensor.cancelMeasurementWait();
+  REQUIRE_THROWS_AS(abandoned.get(), std::future_error);
+
+  sensor.receiveReady(37);
+  CHECK(acquisition.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveReady(38);
+  REQUIRE(acquisition.get());
+
+  auto current = sensor.fetch(38);
+  sensor.receiveFrame(37);
+  CHECK(current.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveFrame(38);
+  REQUIRE(current.get());
 }
 
 TEST_CASE("DepthSensor point cloud operations", "[DepthSensor]") {

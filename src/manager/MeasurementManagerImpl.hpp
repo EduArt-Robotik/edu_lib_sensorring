@@ -56,9 +56,9 @@ namespace manager {
  *
  * The tick pipeline is split into five non-blocking sub-phases:
  *   1. tick_wait_pending  — poll device measurement-completion futures.
- *   2. tick_request       — trigger due devices + start the first ready fetch.
- *   3. tick_fetch_wait    — poll one fetch at a time; publish ToF before thermal.
- *   4. tick_actions       — execute actuator actions; advance tick counter.
+ *   2. tick_request       — trigger due devices and start fetching ready groups.
+ *   3. tick_fetch_wait    — poll fetches by group, with ToF batches before thermal.
+ *   4. tick_actions       — execute actuator actions and skip elapsed tick slots.
  *   5. tick_sleep         — poll tick boundary; advance when elapsed.
  */
 class MeasurementManagerImpl {
@@ -95,15 +95,15 @@ private:
 
     // Tick-based measurement loop (each sub-phase returns immediately when waiting)
     tick_wait_pending, ///< Poll device measurement-completion futures.
-    tick_request,      ///< Trigger due devices and start the first ready fetch.
-    tick_fetch_wait,   ///< Poll one fetch at a time; publish ToF before thermal.
-    tick_actions,      ///< Execute actuator actions; advance tick counter.
+    tick_request,      ///< Trigger due devices and start fetching ready groups.
+    tick_fetch_wait,   ///< Poll fetches by group, with ToF batches before thermal.
+    tick_actions,      ///< Execute actuator actions and skip elapsed tick slots.
     tick_sleep,        ///< Non-blocking wait until next tick boundary.
 
     // Measurement error recovery
     error_meas_enter, ///< Log and notify; decide whether to attempt repair.
     error_meas_retry, ///< Reset sensor state and fire a fresh request.
-    error_meas_wait,  ///< Poll data-available futures during recovery.
+    error_meas_wait,  ///< Poll data-available futures before fetching recovery frames.
 
     // Communication error recovery
     error_comm_enter,  ///< Log and notify; check for interface errors.
@@ -122,12 +122,16 @@ private:
   void runWorker() noexcept;
 
   // Tick sub-steps
-  void prepareFetchSensors();
+  bool pollAcquisitions(bool recovering);
+  void startFetches();
   void launchFetchBatch();
   void requestMeasurements();
 
-  void publishDepthMeasurements();
-  void publishThermalMeasurements();
+  void advanceTick();
+  void recordCycleOutcomes(SensorGroupSchedule& group, SensorGroupSchedule::CycleOutcomes outcomes);
+  void updateCycleWarning(SensorGroupSchedule& group, std::chrono::steady_clock::time_point now);
+  void handleFrameFailure(SensorGroupSchedule& group, const char* operation, bool timed_out);
+  void clearPendingMeasurements();
   void notifyState(ManagerState state);
 
   void buildSchedule();
@@ -146,16 +150,13 @@ private:
   std::vector<SensorGroupSchedule> _schedule;
   std::atomic<bool> _is_running;
 
-  // Ordered per-device readout cursor.
-  std::vector<device::Sensor*> _fetch_sensors;
-  std::vector<std::future<bool> > _fetch_futures;
-  std::size_t _fetch_index     = 0;
-  std::size_t _fetch_batch_end = 0;
-  std::size_t _tof_fetch_count = 0;
-
-  // Tracks which measurement types need publishing after fetch completes.
-  bool _depth_publish_needed;
-  bool _thermal_publish_needed;
+  std::chrono::steady_clock::time_point _cycle_monitor_started;
+  std::chrono::steady_clock::time_point _fetch_started;
+  bool _fetching_thermal                      = false;
+  bool _hard_limit_exceeded                   = false;
+  bool _recovery_fetch                        = false;
+  bool _board_reset_attempted                 = false;
+  unsigned int _measurement_recovery_attempts = 0;
 
   // Deadline used by non-blocking wait phases (_phase_deadline) and error recovery.
   std::chrono::time_point<std::chrono::steady_clock> _phase_deadline;

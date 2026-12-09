@@ -24,12 +24,22 @@ namespace manager {
  * measurement state machine. One measurement manager manages exactly one sensor ring.
  */
 struct ManagerParams {
-  /// Timeout for individual sensor operations before the error handler is called.
+  /// @brief Timeout for a measurement-ready wait or a fetch batch.
   std::chrono::milliseconds timeout = std::chrono::milliseconds(1000);
 
-  /// If set to true error handling is enabled to try to repair communication and timing errors.
-  /// When set to false the MeasurementManager instantly shuts down when an error is detected.
+  /// @brief If set to true, attempt recovery after an error escalates.
+  /// When set to false, the MeasurementManager shuts down on escalation.
   bool repair_errors = true;
+
+  /// @brief Warn when a sensor group exceeds this fraction of missed measurement slots.
+  /// Set to zero to shut down on the first missed slot or failed frame.
+  double missed_cycle_warning_fraction = 0.1;
+
+  /// @brief Rolling observation window for the missed-cycle warning.
+  std::chrono::milliseconds missed_cycle_warning_window = std::chrono::seconds(10);
+
+  /// @brief Number of consecutive failed frames in a sensor group before escalation.
+  unsigned int consecutive_frame_failures_before_recovery = 3;
 };
 
 } // namespace manager

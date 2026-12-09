@@ -168,9 +168,26 @@ device parameters to `expectDevice()` or `setDefaultDeviceParams()`.
 
 ### Error Handling
 
-The manager reports its health through `ManagerState`. `ManagerParams::timeout`
-sets the timeout for sensor operations; `repair_errors` controls whether the
-manager attempts recovery or shuts down on an error.
+The manager polls acquisitions and fetches by sensor type. A group publishes
+only after all its fetches succeed. An isolated failed acquisition or fetch
+drops that group's frame. A failed fetch leaves the next acquisition in flight.
+Elapsed scheduling slots are skipped to avoid catch-up bursts.
+
+Depth responses are checked against the sequence expected by the current
+operation. HTPA32 responses and empty frames from older VL53L8CX firmware
+have no usable sequence identifier. After abandoning a wait for one of these
+groups, the manager delays new operations for one additional `timeout` interval
+to let late replies drain. Replies that arrive beyond that interval cannot be
+distinguished from a current untagged reply.
+
+Measurement recovery verifies both acquisition and fetch before reporting a
+successful restart. The retry budget is replenished when normal pipelined
+fetches clear the outstanding group failure counts. After ten recovery attempts
+without that confirmation, the manager resets and reconfigures the boards.
+Another ten unsuccessful attempts after that reset shut down the scheduler.
+
+See [Measurement Manager](04_parameters.md#measurement-manager) for warning,
+hard-limit, and recovery parameters.
 
 ## Getting Started
 

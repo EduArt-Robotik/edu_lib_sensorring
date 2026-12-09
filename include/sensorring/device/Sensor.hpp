@@ -47,6 +47,19 @@ public:
   std::future<bool> fetch();
 
   /**
+   * @brief Request transmission of a completed measurement and check its sequence number.
+   * @param[in] sequence_number Sequence number expected in the response.
+   * @return Future that resolves to @c true if the measurement is received successfully.
+   */
+  std::future<bool> fetch(std::uint8_t sequence_number);
+
+  /// @brief Cancel the pending wait for a data-ready notification.
+  void cancelDataAvailableWait();
+
+  /// @brief Cancel the pending wait for a measurement transmission.
+  void cancelMeasurementWait();
+
+  /**
    * @brief Begin an asynchronous wait for the next measurement trigger.
    * @return Future that resolves to @c true when the measurement trigger fires, or @c false on shutdown.
    */
@@ -83,12 +96,23 @@ protected:
   virtual void onResetSensorState() {}
   virtual void onClearDataFlag() {}
 
+  // Receive callbacks must hold _state_mutex when checking responses.
+  bool acceptsDataAvailableResponse(std::uint8_t sequence_number);
+  bool acceptsUntaggedMeasurementResponse();
+  bool acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_number = std::nullopt);
+
   DeviceState _state;
   mutable std::mutex _state_mutex;
 
   std::mutex _promise_mutex;
   std::optional<std::promise<bool> > _data_available_promise;
   std::optional<std::promise<bool> > _measurement_promise;
+
+private:
+  std::future<bool> fetchImpl(std::optional<std::uint8_t> sequence_number);
+
+  std::optional<std::uint8_t> _expected_ready_sequence;
+  std::optional<std::uint8_t> _expected_fetch_sequence;
 };
 
 } // namespace device

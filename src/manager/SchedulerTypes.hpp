@@ -10,8 +10,10 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <vector>
 
@@ -32,6 +34,10 @@ namespace manager {
  * many base ticks pass between measurements.
  */
 struct SensorGroupSchedule {
+  SensorGroupSchedule()                                 = default;
+  SensorGroupSchedule(SensorGroupSchedule&&)            = default;
+  SensorGroupSchedule& operator=(SensorGroupSchedule&&) = default;
+
   /// Device type this group represents.
   device::DeviceType type = device::DeviceType::Undefined;
 
@@ -44,9 +50,28 @@ struct SensorGroupSchedule {
   /// Effective rate after divisor is applied: base_rate / divisor.
   double effective_rate_hz = 0.0;
 
+  struct CycleOutcomes {
+    std::chrono::steady_clock::time_point time;
+    unsigned long completed = 0;
+    unsigned long skipped   = 0;
+    unsigned long failed    = 0;
+  };
+
+  std::deque<CycleOutcomes> cycle_outcomes;
+  CycleOutcomes cycle_totals{};
+  bool cycle_warning_active = false;
+  std::chrono::steady_clock::duration last_fetch_duration{};
+
+  unsigned int consecutive_failures = 0;
+  /// Earliest time to request another operation after abandoning an untagged response.
+  std::chrono::steady_clock::time_point request_blocked_until{};
+
   std::uint8_t measurement_sequence = 0;
+  std::uint8_t pending_sequence     = 0;
+  std::uint8_t fetch_sequence       = 0;
   std::vector<device::Sensor*> sensors;
   std::vector<std::future<bool> > measurement_futures;
+  std::vector<std::future<bool> > fetch_futures;
 
   /// A measurement has been requested and data is expected (waiting for completion).
   bool has_pending_request = false;

@@ -15,6 +15,30 @@ namespace sensorring {
 
 namespace manager {
 
+namespace {
+
+struct FrameStatus {
+  bool pending = false;
+  bool failed  = false;
+};
+
+FrameStatus pollFrame(std::vector<std::future<bool> >& futures) {
+  FrameStatus status;
+  for (auto& future : futures) {
+    if (!future.valid()) {
+      continue;
+    }
+    if (future.wait_for(0s) == std::future_status::ready) {
+      status.failed |= !future.get();
+    } else {
+      status.pending = true;
+    }
+  }
+  return status;
+}
+
+} // namespace
+
 MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique_ptr<SensorRing> sensor_ring)
     : _params(params)
     , _manager_state(ManagerState::Uninitialized)
@@ -25,8 +49,6 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
     , _next_tick_time(std::chrono::steady_clock::now())
     , _tick_count(0)
     , _is_running(false)
-    , _depth_publish_needed(false)
-    , _thermal_publish_needed(false)
     , _phase_deadline(std::chrono::steady_clock::now())
     , _error_attempts(0)
     , _repair_success(false)
@@ -48,6 +70,11 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
     logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "MeasurementManager got passed a SensorRing timeout parameter of 0.0s");
   } else if (_params.timeout < 200ms) {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "MeasurementManager got passed a SensorRing timeout parameter of " + std::to_string(_params.timeout.count()) + " ms, which is probably too low");
+  }
+
+  if (!std::isfinite(_params.missed_cycle_warning_fraction) || _params.missed_cycle_warning_fraction < 0.0 || _params.missed_cycle_warning_fraction > 1.0 || _params.missed_cycle_warning_window <= 0ms
+      || _params.consecutive_frame_failures_before_recovery == 0) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Exception, "Invalid missed-cycle warning or frame recovery parameters.");
   }
 
   // Populate typed device vectors via dynamic_cast.
@@ -170,19 +197,8 @@ subscription::Subscription MeasurementManagerImpl::subscribeToStateChanges(std::
   return _state_publisher.subscribe(std::move(callback));
 }
 
-void MeasurementManagerImpl::publishDepthMeasurements() {
-  for (auto* sensor : _depth_sensors) {
-    sensor->publishMeasurement();
-  }
-}
-
-void MeasurementManagerImpl::publishThermalMeasurements() {
-  for (auto* sensor : _thermal_sensors) {
-    sensor->publishMeasurement();
-  }
-}
-
 void MeasurementManagerImpl::notifyState(ManagerState state) {
+  _manager_state = state;
   _state_publisher.publish(state);
 }
 
@@ -203,6 +219,9 @@ bool MeasurementManagerImpl::measureSome() noexcept {
 
   try {
     runPhase();
+    if (_phase == Phase::shutdown && _manager_state != ManagerState::Shutdown) {
+      runPhase();
+    }
     return _phase != Phase::shutdown;
   } catch (const std::exception& e) {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Caught exception in scheduler: " + std::string(e.what()));
@@ -212,7 +231,7 @@ bool MeasurementManagerImpl::measureSome() noexcept {
 }
 
 bool MeasurementManagerImpl::startMeasuring() noexcept {
-  if (!_is_running) {
+  if (!_is_running && !_worker_thread.joinable() && _phase != Phase::shutdown) {
     _is_running    = true;
     _worker_thread = std::thread(&MeasurementManagerImpl::runWorker, this);
     notifyState(ManagerState::Running);
@@ -296,6 +315,7 @@ std::chrono::steady_clock::duration MeasurementManagerImpl::computeWorkerIdleWai
   case Phase::tick_wait_pending:
   case Phase::tick_fetch_wait:
   case Phase::error_meas_wait:
+  case Phase::error_meas_retry:
     // Futures may complete at any time; keep polls frequent but do not spin.
     return std::chrono::duration_cast<clock::duration>(kMinPollWait);
 
@@ -305,6 +325,9 @@ std::chrono::steady_clock::duration MeasurementManagerImpl::computeWorkerIdleWai
 }
 
 bool MeasurementManagerImpl::runPhase() {
+  if (_hard_limit_exceeded) {
+    _phase = Phase::shutdown;
+  }
   switch (_phase) {
 
     /* =============================================
@@ -319,6 +342,7 @@ bool MeasurementManagerImpl::runPhase() {
 
   case Phase::reset_sensors: {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Resetting all connected sensors");
+    clearPendingMeasurements();
     board::SensorBoard::resetBoards();
     _phase_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     _phase          = Phase::reset_sensors_wait;
@@ -383,14 +407,16 @@ bool MeasurementManagerImpl::runPhase() {
     _tick_count     = 0;
     _next_tick_time = std::chrono::steady_clock::now();
 
-    for (auto& g : _schedule) {
-      g.has_pending_request = false;
-      g.has_fetch_ready     = false;
+    if (_cycle_monitor_started == std::chrono::steady_clock::time_point{}) {
+      _cycle_monitor_started = _next_tick_time;
     }
-
-    notifyState(ManagerState::Running);
-    _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-    _phase          = Phase::tick_wait_pending;
+    if (_board_reset_attempted) {
+      _phase = Phase::error_meas_retry;
+    } else {
+      notifyState(ManagerState::Running);
+      _phase_deadline = _next_tick_time + _params.timeout;
+      _phase          = Phase::tick_wait_pending;
+    }
     return true;
   }
 
@@ -399,112 +425,90 @@ bool MeasurementManagerImpl::runPhase() {
     ============================================= */
 
   case Phase::tick_wait_pending: {
-    // Non-blocking poll: check pending measurements only when their group is due.
-    // Slower groups keep acquiring across intervening ticks.
-    for (auto& group : _schedule) {
-      if (!group.has_pending_request || !isGroupDue(group)) {
-        continue;
-      }
-
-      for (auto& future : group.measurement_futures) {
-        if (!future.valid()) {
-          continue;
-        }
-        if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-          if (std::chrono::steady_clock::now() > _phase_deadline) {
-            logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Timeout waiting for " + device::toString(group.type) + " measurement completion.");
-            _phase = Phase::error_meas_enter;
-          }
-          return false;
-        }
-        if (!future.get()) {
-          logger::Logger::getInstance()->log(logger::LogVerbosity::Error, device::toString(group.type) + " measurement request failed.");
-          _phase = Phase::error_meas_enter;
-          return false;
-        }
-      }
-      group.measurement_futures.clear();
-
-      // Data is confirmed available — promote this group to fetch-ready.
-      group.has_fetch_ready     = true;
-      group.has_pending_request = false;
+    if (!pollAcquisitions(false)) {
+      return _phase != Phase::tick_wait_pending || _hard_limit_exceeded;
     }
-
-    // All pending groups due this tick are ready — advance.
     _phase = Phase::tick_request;
     return true;
   }
 
   case Phase::tick_request: {
-    // Fire new measurement requests for groups due this tick so sensor hardware
-    // starts its next cycle while we are transferring the previous cycle's data.
+    // Acquire the next frame while fetching the previous one.
     requestMeasurements();
-
-    prepareFetchSensors();
-    if (_fetch_sensors.empty()) {
-      for (auto& group : _schedule) {
-        group.has_fetch_ready = false;
-      }
-      _phase = Phase::tick_actions;
-      return true;
+    if (!_hard_limit_exceeded) {
+      startFetches();
     }
-
-    launchFetchBatch();
-    _phase = Phase::tick_fetch_wait;
     return true;
   }
 
   case Phase::tick_fetch_wait: {
-    for (auto& future : _fetch_futures) {
-      if (future.valid() && future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        if (std::chrono::steady_clock::now() > _phase_deadline) {
-          logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Timeout fetching measurement data.");
-          _fetch_futures.clear();
-          _fetch_sensors.clear();
-          _phase = Phase::error_meas_enter;
+    const auto now              = std::chrono::steady_clock::now();
+    const bool deadline_expired = now >= _phase_deadline;
+    bool waiting                = false;
+    for (auto& group : _schedule) {
+      if (group.fetch_futures.empty()) {
+        continue;
+      }
+
+      const auto status = pollFrame(group.fetch_futures);
+      if (status.pending && !status.failed && !deadline_expired) {
+        waiting = true;
+        continue;
+      }
+
+      if (status.pending) {
+        for (auto* sensor : group.sensors) {
+          sensor->cancelMeasurementWait();
         }
-        return false;
+      }
+
+      group.last_fetch_duration = now - _fetch_started;
+      group.fetch_futures.clear();
+      group.has_fetch_ready = false;
+      if (status.failed || status.pending) {
+        handleFrameFailure(group, status.failed ? "fetch" : "fetch timeout", status.pending);
+        if (_phase != Phase::tick_fetch_wait || _hard_limit_exceeded) {
+          return true;
+        }
+        continue;
+      }
+
+      // Keep the failure count until the group completes a normal pipelined fetch.
+      if (!_recovery_fetch) {
+        group.consecutive_failures = 0;
+      }
+      recordCycleOutcomes(group, { now, 1, 0, 0 });
+      for (auto* sensor : group.sensors) {
+        if (_fetching_thermal) {
+          static_cast<device::ThermalSensor*>(sensor)->publishMeasurement();
+        } else {
+          static_cast<device::DepthSensor*>(sensor)->publishMeasurement();
+        }
       }
     }
 
-    bool success = true;
-    for (auto& future : _fetch_futures) {
-      if (future.valid()) {
-        success &= future.get();
-      }
+    if (waiting) {
+      return false;
     }
-    _fetch_futures.clear();
-
-    if (!success) {
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Fetching measurement data failed.");
-      _fetch_sensors.clear();
-      _phase = Phase::error_meas_enter;
-      return true;
-    }
-
-    _fetch_index = _fetch_batch_end;
-    if (_fetch_index == _tof_fetch_count && _depth_publish_needed) {
-      publishDepthMeasurements();
-      _depth_publish_needed = false;
-    }
-
-    if (_fetch_index < _fetch_sensors.size()) {
+    if (!_fetching_thermal) {
+      _fetching_thermal = true;
       launchFetchBatch();
-      return true;
+      if (_phase == Phase::tick_fetch_wait) {
+        return true;
+      }
     }
 
-    if (_thermal_publish_needed) {
-      publishThermalMeasurements();
-      _thermal_publish_needed = false;
+    if (_recovery_fetch) {
+      _recovery_fetch = false;
+      logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Measurement restart succeeded after " + std::to_string(_measurement_recovery_attempts) + " attempt(s). Recovery frames fetched successfully.");
+      notifyState(ManagerState::Running);
     }
-
-    _fetch_sensors.clear();
-    _fetch_index     = 0;
-    _tof_fetch_count = 0;
-    for (auto& g : _schedule) {
-      g.has_fetch_ready = false;
+    if (std::none_of(_schedule.begin(), _schedule.end(), [](const auto& group) {
+          return group.consecutive_failures != 0;
+        })) {
+      _measurement_recovery_attempts = 0;
+      _board_reset_attempted         = false;
     }
-
     _phase = Phase::tick_actions;
     return true;
   }
@@ -512,8 +516,7 @@ bool MeasurementManagerImpl::runPhase() {
   case Phase::tick_actions: {
     _action_queue->processAll();
 
-    _tick_count++;
-    _next_tick_time += std::chrono::duration_cast<std::chrono::steady_clock::duration>(_tick_period);
+    advanceTick();
 
     _phase = Phase::tick_sleep;
     return true;
@@ -545,31 +548,34 @@ bool MeasurementManagerImpl::runPhase() {
     }
 
     logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Attempting to restart measurements.");
-    _error_attempts = 0;
-    _phase          = Phase::error_meas_retry;
+    _phase = Phase::error_meas_retry;
     return true;
   }
 
   case Phase::error_meas_retry: {
-    if (_error_attempts >= 10) {
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Measurement restart failed after " + std::to_string(_error_attempts) + " attempt(s). Resetting all sensors.");
-      _phase = Phase::reset_sensors;
+    if (_measurement_recovery_attempts >= 10) {
+      if (_board_reset_attempted) {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Measurement recovery failed again after a board reset. Shutting down.");
+        _phase = Phase::shutdown;
+      } else {
+        logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Measurement recovery failed after 10 attempts. Resetting all sensors.");
+        _measurement_recovery_attempts = 0;
+        _board_reset_attempted         = true;
+        _phase                         = Phase::reset_sensors;
+      }
       return true;
     }
 
-    // Reset sensor state for a clean retry.
-    for (auto* dev : _depth_sensors)
-      dev->resetSensorState();
-    for (auto* dev : _thermal_sensors)
-      dev->resetSensorState();
-    for (auto& g : _schedule) {
-      g.has_pending_request = false;
-      g.has_fetch_ready     = false;
+    clearPendingMeasurements();
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& group : _schedule) {
+      if (now < group.request_blocked_until) {
+        return false;
+      }
     }
-
     _tick_count = 0;
     requestMeasurements();
-    _error_attempts++;
+    ++_measurement_recovery_attempts;
 
     _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
     _phase          = Phase::error_meas_wait;
@@ -577,42 +583,13 @@ bool MeasurementManagerImpl::runPhase() {
   }
 
   case Phase::error_meas_wait: {
-    for (auto& group : _schedule) {
-      if (!group.has_pending_request) {
-        continue;
-      }
-
-      for (auto& future : group.measurement_futures) {
-        if (!future.valid()) {
-          continue;
-        }
-        if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-          if (std::chrono::steady_clock::now() > _phase_deadline) {
-            _phase = Phase::error_meas_retry;
-          }
-          return false;
-        }
-        if (!future.get()) {
-          _phase = Phase::error_meas_retry;
-          return false;
-        }
-      }
-      group.measurement_futures.clear();
-
-      group.has_pending_request = false;
+    if (!pollAcquisitions(true)) {
+      return _phase != Phase::error_meas_wait;
     }
 
-    // All pending futures resolved — restart succeeded.
-    logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Measurement restart succeeded after " + std::to_string(_error_attempts) + " attempt(s).");
-    _tick_count     = 0;
     _next_tick_time = std::chrono::steady_clock::now();
-    for (auto& g : _schedule) {
-      g.has_pending_request = false;
-      g.has_fetch_ready     = false;
-    }
-    notifyState(ManagerState::Running);
-    _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-    _phase          = Phase::tick_wait_pending;
+    _recovery_fetch = true;
+    startFetches();
     return true;
   }
 
@@ -640,9 +617,9 @@ bool MeasurementManagerImpl::runPhase() {
       logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "No communication error found on any interface. Resuming.");
       _tick_count     = 0;
       _next_tick_time = std::chrono::steady_clock::now();
-      for (auto& g : _schedule) {
-        g.has_pending_request = false;
-        g.has_fetch_ready     = false;
+      clearPendingMeasurements();
+      if (_hard_limit_exceeded) {
+        return true;
       }
       notifyState(ManagerState::Running);
       _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
@@ -692,9 +669,9 @@ bool MeasurementManagerImpl::runPhase() {
       logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Communication repair succeeded after " + std::to_string(_error_attempts) + " attempt(s).");
       _tick_count     = 0;
       _next_tick_time = std::chrono::steady_clock::now();
-      for (auto& g : _schedule) {
-        g.has_pending_request = false;
-        g.has_fetch_ready     = false;
+      clearPendingMeasurements();
+      if (_hard_limit_exceeded) {
+        return true;
       }
       notifyState(ManagerState::Running);
       _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
@@ -710,6 +687,10 @@ bool MeasurementManagerImpl::runPhase() {
     ============================================= */
 
   case Phase::shutdown: {
+    if (_manager_state == ManagerState::Shutdown) {
+      _is_running = false;
+      return true;
+    }
     logger::Logger::getInstance()->log(logger::LogVerbosity::Error, "Shutting down scheduler.");
     notifyState(ManagerState::Shutdown);
     _is_running = false;
@@ -725,53 +706,210 @@ bool MeasurementManagerImpl::runPhase() {
 ==========================================================================================
 */
 
-void MeasurementManagerImpl::prepareFetchSensors() {
-  _fetch_sensors.clear();
-  _fetch_index            = 0;
-  _tof_fetch_count        = 0;
-  _depth_publish_needed   = false;
-  _thermal_publish_needed = false;
-
+bool MeasurementManagerImpl::pollAcquisitions(bool recovering) {
+  const auto now = std::chrono::steady_clock::now();
+  bool waiting   = false;
   for (auto& group : _schedule) {
-    if (!group.has_fetch_ready) {
+    if (!group.has_pending_request || !isGroupDue(group) || now < group.request_blocked_until) {
       continue;
     }
-    if (group.type == device::DeviceType::VL53L8CX || group.type == device::DeviceType::TMF8829) {
-      _depth_publish_needed = true;
-    }
-    if (group.type == device::DeviceType::HTPA32) {
-      _tof_fetch_count        = _fetch_sensors.size();
-      _thermal_publish_needed = true;
-    }
-    _fetch_sensors.insert(_fetch_sensors.end(), group.sensors.begin(), group.sensors.end());
-  }
 
-  if (!_thermal_publish_needed) {
-    _tof_fetch_count = _fetch_sensors.size();
-  }
-}
-
-void MeasurementManagerImpl::launchFetchBatch() {
-  _fetch_futures.clear();
-  _fetch_batch_end = (_fetch_index < _tof_fetch_count) ? _tof_fetch_count : _fetch_sensors.size();
-  for (std::size_t i = _fetch_index; i < _fetch_batch_end; ++i) {
-    _fetch_futures.emplace_back(_fetch_sensors[i]->fetch());
-  }
-  _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-}
-
-void MeasurementManagerImpl::requestMeasurements() {
-  for (auto& group : _schedule) {
-    if (!isGroupDue(group) || group.sensors.empty()) {
+    const auto status = pollFrame(group.measurement_futures);
+    if (status.pending && !status.failed && now < _phase_deadline) {
+      waiting = true;
       continue;
     }
 
     group.measurement_futures.clear();
-    const auto sequence = group.measurement_sequence++;
-    for (auto* sensor : group.sensors) {
-      group.measurement_futures.emplace_back(sensor->measure(sequence));
+    group.has_pending_request = false;
+    if (status.failed || status.pending) {
+      for (auto* sensor : group.sensors) {
+        sensor->cancelDataAvailableWait();
+      }
+      handleFrameFailure(group, status.failed ? "acquisition" : "acquisition timeout", status.pending && group.type == device::DeviceType::HTPA32);
+      if (_phase == Phase::error_meas_wait) {
+        _phase = Phase::error_meas_retry;
+      }
+      if (recovering || _phase != Phase::tick_wait_pending || _hard_limit_exceeded) {
+        return false;
+      }
+    } else {
+      group.fetch_sequence  = group.pending_sequence;
+      group.has_fetch_ready = true;
     }
+  }
+  return !waiting;
+}
+
+void MeasurementManagerImpl::startFetches() {
+  _fetching_thermal = false;
+  launchFetchBatch();
+  if (_phase != Phase::tick_fetch_wait) {
+    _fetching_thermal = true;
+    launchFetchBatch();
+  }
+}
+
+void MeasurementManagerImpl::launchFetchBatch() {
+  _fetch_started = std::chrono::steady_clock::now();
+  bool launched  = false;
+  for (auto& group : _schedule) {
+    if (!group.has_fetch_ready || (group.type == device::DeviceType::HTPA32) != _fetching_thermal) {
+      continue;
+    }
+    for (auto* sensor : group.sensors) {
+      group.fetch_futures.emplace_back(_fetching_thermal ? sensor->fetch() : sensor->fetch(group.fetch_sequence));
+    }
+    launched = true;
+  }
+
+  _phase          = launched ? Phase::tick_fetch_wait : Phase::tick_actions;
+  _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
+}
+
+void MeasurementManagerImpl::requestMeasurements() {
+  const auto now = std::chrono::steady_clock::now();
+  for (auto& group : _schedule) {
+    if (!isGroupDue(group) || group.sensors.empty()) {
+      continue;
+    }
+    if (now < group.request_blocked_until || group.has_pending_request) {
+      recordCycleOutcomes(group, { now, 0, 1, 0 });
+      if (_hard_limit_exceeded) {
+        return;
+      }
+      continue;
+    }
+
+    group.pending_sequence    = group.measurement_sequence++;
     group.has_pending_request = true;
+    for (auto* sensor : group.sensors) {
+      group.measurement_futures.emplace_back(sensor->measure(group.pending_sequence));
+    }
+  }
+}
+
+void MeasurementManagerImpl::clearPendingMeasurements() {
+  _recovery_fetch = false;
+  const auto now  = std::chrono::steady_clock::now();
+  for (auto& group : _schedule) {
+    if (!group.has_pending_request && !group.has_fetch_ready) {
+      continue;
+    }
+
+    // A retry can abandon operations from groups other than the one that failed.
+    const auto abandoned = static_cast<unsigned long>(group.has_pending_request) + static_cast<unsigned long>(group.has_fetch_ready);
+    recordCycleOutcomes(group, { now, 0, 0, abandoned });
+    if ((group.type == device::DeviceType::HTPA32 && group.has_pending_request) || (group.type != device::DeviceType::TMF8829 && !group.fetch_futures.empty())) {
+      group.request_blocked_until = now + _params.timeout;
+    }
+    for (auto* sensor : group.sensors) {
+      sensor->resetSensorState();
+    }
+    group.measurement_futures.clear();
+    group.fetch_futures.clear();
+    group.has_pending_request = false;
+    group.has_fetch_ready     = false;
+  }
+}
+
+void MeasurementManagerImpl::handleFrameFailure(SensorGroupSchedule& group, const char* operation, bool abandoned) {
+  const auto now = std::chrono::steady_clock::now();
+  ++group.consecutive_failures;
+  recordCycleOutcomes(group, { now, 0, 0, 1 });
+
+  if (abandoned && group.type != device::DeviceType::TMF8829) {
+    // HTPA32 and empty frames from older VL53L8CX firmware are untagged.
+    group.request_blocked_until = now + _params.timeout;
+  }
+
+  const auto& buses              = _sensor_ring->getSensorBuses();
+  const bool communication_error = std::any_of(buses.begin(), buses.end(), [](const auto& bus) {
+    return bus->getInterface()->hasError();
+  });
+  const bool escalate            = communication_error || _recovery_fetch || group.consecutive_failures >= _params.consecutive_frame_failures_before_recovery;
+  logger::Logger::getInstance()->log(escalate ? logger::LogVerbosity::Error : logger::LogVerbosity::Debug, device::toString(group.type) + " " + operation + " failed (" + std::to_string(group.consecutive_failures) + " consecutive).");
+
+  if (communication_error) {
+    _phase = Phase::error_comm_enter;
+  } else if (_recovery_fetch) {
+    _phase = Phase::error_meas_retry;
+  } else if (escalate) {
+    _phase = Phase::error_meas_enter;
+  }
+}
+
+void MeasurementManagerImpl::advanceTick() {
+  using Clock       = std::chrono::steady_clock;
+  const auto period = std::max(Clock::duration{ 1 }, std::chrono::duration_cast<Clock::duration>(_tick_period));
+  const auto now    = Clock::now();
+  ++_tick_count;
+  _next_tick_time += period;
+
+  if (now > _next_tick_time) {
+    const auto late    = now - _next_tick_time;
+    const auto skipped = static_cast<unsigned long>((late - Clock::duration{ 1 }) / period + 1);
+    for (auto& group : _schedule) {
+      if (group.sensors.empty()) {
+        continue;
+      }
+      const auto offset = (group.divisor - _tick_count % group.divisor) % group.divisor;
+      if (offset < skipped) {
+        recordCycleOutcomes(group, { now, 0, 1 + (skipped - 1 - offset) / group.divisor, 0 });
+      }
+    }
+    _tick_count += skipped;
+    _next_tick_time += period * skipped;
+  }
+
+  for (auto& group : _schedule) {
+    updateCycleWarning(group, now);
+  }
+}
+
+void MeasurementManagerImpl::recordCycleOutcomes(SensorGroupSchedule& group, SensorGroupSchedule::CycleOutcomes outcomes) {
+  if (_params.missed_cycle_warning_fraction == 0.0) {
+    if (!_hard_limit_exceeded && (outcomes.skipped || outcomes.failed)) {
+      _hard_limit_exceeded = true;
+      logger::Logger::getInstance()->log(logger::LogVerbosity::Error, device::toString(group.type) + " missed a measurement slot with the hard cycle limit enabled. Shutting down.");
+    }
+    return;
+  }
+  group.cycle_outcomes.push_back(outcomes);
+  group.cycle_totals.completed += outcomes.completed;
+  group.cycle_totals.skipped += outcomes.skipped;
+  group.cycle_totals.failed += outcomes.failed;
+}
+
+void MeasurementManagerImpl::updateCycleWarning(SensorGroupSchedule& group, std::chrono::steady_clock::time_point now) {
+  auto& totals      = group.cycle_totals;
+  auto& outcomes    = group.cycle_outcomes;
+  const auto window = _params.missed_cycle_warning_window;
+  while (!outcomes.empty() && now - outcomes.front().time > window) {
+    const auto& expired = outcomes.front();
+    totals.completed -= expired.completed;
+    totals.skipped -= expired.skipped;
+    totals.failed -= expired.failed;
+    outcomes.pop_front();
+  }
+
+  const auto missed = totals.skipped + totals.failed;
+  const auto slots  = totals.completed + missed;
+  if (slots < 20 || now - _cycle_monitor_started < window) {
+    return;
+  }
+
+  const double fraction = static_cast<double>(missed) / slots;
+  if (group.cycle_warning_active) {
+    // Use a lower threshold to clear the warning.
+    group.cycle_warning_active = fraction > std::min(0.02, _params.missed_cycle_warning_fraction / 2.0);
+  } else if (fraction > _params.missed_cycle_warning_fraction) {
+    group.cycle_warning_active = true;
+    const double achieved_rate = totals.completed / std::chrono::duration<double>(window).count();
+    logger::Logger::getInstance()->log(
+        logger::LogVerbosity::Warning, device::toString(group.type) + " missed " + std::to_string(100.0 * fraction) + "% of measurement slots (" + std::to_string(totals.skipped) + " skipped, " + std::to_string(totals.failed)
+                                           + " failed). Achieved " + std::to_string(achieved_rate) + " Hz against a scheduled " + std::to_string(group.effective_rate_hz) + " Hz. Last fetch took "
+                                           + std::to_string(std::chrono::duration<double, std::milli>(group.last_fetch_duration).count()) + " ms.");
   }
 }
 

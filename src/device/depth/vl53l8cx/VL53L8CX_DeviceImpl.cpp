@@ -1,5 +1,6 @@
 #include "device/depth/vl53l8cx/VL53L8CX_DeviceImpl.hpp"
 
+#include <algorithm>
 #include <sensorring_transport/Protocol.hpp>
 
 #include "interface/ComInterface.hpp"
@@ -32,15 +33,26 @@ void VL53L8CX_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint so
   switch (command) {
   case MEASUREMENT_RESPONSE:
     // "Measurement done" notification
-    _parent.setDataAvailableReady(true);
+    if (!data.empty() && _parent.acceptsDataAvailableResponse(data[0])) {
+      _parent.setDataAvailableReady(true);
+    }
     break;
 
   case MEASUREMENT_TRANSMISSION_RESPONSE: {
     // Complete measurement data delivered by reassembly layer.
     // Expected: [frame_id, nr of valid points, <192 bytes of point data>]
-    if (data.size() >= (RESOLUTION * 3 + 2)) {
-      _parent._latest_measurement = processMeasurement(data);
-      _parent.setMeasurementReady(true);
+    constexpr auto payload_size = RESOLUTION * 3 + 2;
+    // Older firmware can send an all-zero payload for a frame with no valid points.
+    const bool legacy_empty_frame = data.size() == payload_size && data[0] == 0 && data[1] == 0 && std::all_of(data.begin() + 2, data.end(), [](auto byte) {
+                                      return byte == 0;
+                                    });
+    if ((!data.empty() && _parent.acceptsMeasurementResponse(data[0])) || (legacy_empty_frame && _parent.acceptsUntaggedMeasurementResponse())) {
+      if (data.size() >= payload_size) {
+        _parent._latest_measurement = processMeasurement(data);
+        _parent.setMeasurementReady(_parent._latest_measurement.header.state == DeviceState::Ok);
+      } else {
+        _parent.setMeasurementReady(false);
+      }
     }
     break;
   }
@@ -64,8 +76,10 @@ measurement::DepthMeasurement VL53L8CX_DeviceImpl::processMeasurement(const std:
   result.point_cloud.data.resize(RESOLUTION);
 
   for (unsigned int i = 0; i < RESOLUTION; i++) {
-    uint16_t distance_raw = (*((uint32_t*)(data.data() + i * 3 + 2)) >> 10) & 0x3FFF; // 14 bit
-    uint16_t sigma_raw    = (*((uint32_t*)(data.data() + i * 3 + 2)) >> 0) & 0x03FF;  // 10 bit
+    const auto* point       = data.data() + i * 3 + 2;
+    const auto packed       = static_cast<std::uint32_t>(point[0]) | (static_cast<std::uint32_t>(point[1]) << 8) | (static_cast<std::uint32_t>(point[2]) << 16);
+    const auto distance_raw = (packed >> 10) & 0x3FFF;
+    const auto sigma_raw    = packed & 0x03FF;
 
     if (distance_raw != 0) {
       result.point_cloud.data[i].raw_distance = static_cast<double>(distance_raw) / 4.0 / 1000.0; // Factor 4 for fixed point conversion, Factor 1000 from mm to m
