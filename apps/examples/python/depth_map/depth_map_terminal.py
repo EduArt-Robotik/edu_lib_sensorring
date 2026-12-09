@@ -49,7 +49,7 @@ def print_depth_map(meas, reset_cursor):
 
   for row in range(meas.resolution_y):
     for col in range(meas.resolution_x):
-      idx = row * meas.resolution_x + col
+      idx = row + col * meas.resolution_x
       print(depth_to_color(meas.point_cloud.data[idx].point.z(), MIN_DIST, MAX_DIST) + "██", end="")
     print("\033[0m")
 
@@ -115,10 +115,10 @@ def main():
 
     factory.addInterface(can_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.DepthSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyDepth)
     factory.addInterface(usbtingo_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.DepthSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyDepth)
 
     # Create the MeasurementManager directly from the factory
     manager = sensorring.MeasurementManager(params, factory)

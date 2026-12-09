@@ -99,10 +99,10 @@ def main():
     factory = sensorring.SensorRingFactory()
     factory.addInterface(can_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.ThermalSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyThermal)
     factory.addInterface(usbtingo_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.ThermalSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyThermal)
 
     # Create the MeasurementManager directly from the factory
     manager = sensorring.MeasurementManager(params, factory)
