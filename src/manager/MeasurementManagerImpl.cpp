@@ -1,5 +1,8 @@
 #include "manager/MeasurementManagerImpl.hpp"
 
+#include <iomanip>
+#include <sstream>
+
 #include "interface/ComInterface.hpp"
 #include "sensorring/SensorBus.hpp"
 #include "sensorring/board/SensorBoard.hpp"
@@ -72,7 +75,7 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
     logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, "MeasurementManager got passed a SensorRing timeout parameter of " + std::to_string(_params.timeout.count()) + " ms, which is probably too low");
   }
 
-  if (!std::isfinite(_params.missed_cycle_warning_fraction) || _params.missed_cycle_warning_fraction < 0.0 || _params.missed_cycle_warning_fraction > 1.0 || _params.missed_cycle_warning_window <= 0ms
+  if (!std::isfinite(_params.rate_shortfall_warning_fraction) || _params.rate_shortfall_warning_fraction < 0.0 || _params.rate_shortfall_warning_fraction > 1.0 || _params.missed_cycle_warning_window <= 0ms
       || _params.consecutive_frame_failures_before_recovery == 0) {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Exception, "Invalid missed-cycle warning or frame recovery parameters.");
   }
@@ -868,7 +871,7 @@ void MeasurementManagerImpl::advanceTick() {
 }
 
 void MeasurementManagerImpl::recordCycleOutcomes(SensorGroupSchedule& group, SensorGroupSchedule::CycleOutcomes outcomes) {
-  if (_params.missed_cycle_warning_fraction == 0.0) {
+  if (_params.rate_shortfall_warning_fraction == 0.0) {
     if (!_hard_limit_exceeded && (outcomes.skipped || outcomes.failed)) {
       _hard_limit_exceeded = true;
       logger::Logger::getInstance()->log(logger::LogVerbosity::Error, device::toString(group.type) + " missed a measurement slot with the hard cycle limit enabled. Shutting down.");
@@ -902,14 +905,15 @@ void MeasurementManagerImpl::updateCycleWarning(SensorGroupSchedule& group, std:
   const double fraction = static_cast<double>(missed) / slots;
   if (group.cycle_warning_active) {
     // Use a lower threshold to clear the warning.
-    group.cycle_warning_active = fraction > std::min(0.02, _params.missed_cycle_warning_fraction / 2.0);
-  } else if (fraction > _params.missed_cycle_warning_fraction) {
+    group.cycle_warning_active = fraction > std::min(0.02, _params.rate_shortfall_warning_fraction / 2.0);
+  } else if (fraction > _params.rate_shortfall_warning_fraction) {
     group.cycle_warning_active = true;
     const double achieved_rate = totals.completed / std::chrono::duration<double>(window).count();
-    logger::Logger::getInstance()->log(
-        logger::LogVerbosity::Warning, device::toString(group.type) + " missed " + std::to_string(100.0 * fraction) + "% of measurement slots (" + std::to_string(totals.skipped) + " skipped, " + std::to_string(totals.failed)
-                                           + " failed). Achieved " + std::to_string(achieved_rate) + " Hz against a scheduled " + std::to_string(group.effective_rate_hz) + " Hz. Last fetch took "
-                                           + std::to_string(std::chrono::duration<double, std::milli>(group.last_fetch_duration).count()) + " ms.");
+    const double fetch_ms      = std::chrono::duration<double, std::milli>(group.last_fetch_duration).count();
+    std::stringstream message;
+    message << std::fixed << std::setprecision(2) << device::toString(group.type) << " at " << achieved_rate << " Hz (target " << group.effective_rate_hz << " Hz). " << "Missed " << 100.0 * fraction << "% of cycles (" << totals.skipped
+            << " skipped, " << totals.failed << " failed). " << "Last fetch " << fetch_ms << " ms.";
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Warning, message);
   }
 }
 

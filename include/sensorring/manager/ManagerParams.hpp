@@ -31,9 +31,9 @@ struct ManagerParams {
   /// When set to false, the MeasurementManager shuts down on escalation.
   bool repair_errors = true;
 
-  /// @brief Warn when a sensor group exceeds this fraction of missed measurement slots.
+  /// @brief Warn when a sensor group falls this fraction below its scheduled measurement rate.
   /// Set to zero to shut down on the first missed slot or failed frame.
-  double missed_cycle_warning_fraction = 0.1;
+  double rate_shortfall_warning_fraction = 0.1;
 
   /// @brief Rolling observation window for the missed-cycle warning.
   std::chrono::milliseconds missed_cycle_warning_window = std::chrono::seconds(10);
