@@ -96,6 +96,7 @@ int main(int, char*[]) {
     SensorRingFactory factory;
 
     device::TMF8829_Params tmf_params;
+    tmf_params.max_rate_hz = 20.0;
     tmf_params.resolution_mode = device::ResolutionMode::Res16x16;
     factory.setDefaultDeviceParams(tmf_params);
 

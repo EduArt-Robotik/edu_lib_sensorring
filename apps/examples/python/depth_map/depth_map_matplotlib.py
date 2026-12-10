@@ -28,9 +28,7 @@ USBTINGO_INTERFACE_NAME = "0"
 MIN_DIST = 0.0
 MAX_DIST = 2.0
 
-# Optional forced TMF8829 resolution mode. Set to None to use library/device defaults.
-TMF_RESOLUTION_MODE = sensorring.ResolutionMode_Res16x16
-
+# Enable or disable the display of the sigma histogram alongside the 3D scatter plot.
 ENABLE_HISTOGRAM = False
 
 # Fixed bin range for sigma histogram (in meters, typically very small)
@@ -98,8 +96,8 @@ def main():
     factory = sensorring.SensorRingFactory()
 
     tmf_params = sensorring.TMF8829_Params()
-    if TMF_RESOLUTION_MODE is not None:
-      tmf_params.resolution_mode = TMF_RESOLUTION_MODE
+    tmf_params.resolution_mode = sensorring.ResolutionMode_Res16x16
+    tmf_params.max_rate_hz = 20.0
     factory.setDefaultDeviceParams(tmf_params)
 
     factory.addInterface(can_interface)
