@@ -40,9 +40,10 @@ factory.setDefaultDeviceParams(light_params);
 | `missed_cycle_warning_window` | `10000 ms` | Positive rolling observation window. Warnings require at least 20 slot outcomes in the window. Increase it for groups that run too slowly to reach 20 outcomes. In Python, set `missed_cycle_warning_window_ms` in milliseconds. |
 | `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or transfer failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
 
-The fastest group sets the base tick rate. The scheduler rounds the ratio
-of the base rate to each group's target to an integer divisor. Warnings use
-the resulting scheduled rate.
+The fastest group sets the base tick rate. Each group uses the smallest
+integer divisor that keeps its scheduled rate within the slowest member's
+configured maximum. For example, with a 14 Hz base, a group limited to 10 Hz
+runs every second tick at 7 Hz. Warnings use this scheduled rate as the target.
 
 The manager normally fetches depth measurements as soon as they are ready.
 When measured acquisition and transfer times approach the base period, it
@@ -115,7 +116,7 @@ All device parameter structures inherit `device::DeviceParams`:
 |:------|:--------|:------------|
 | `id` | Undefined type, index `0` | Device identifier containing its type and instance index. |
 | `enable` | `true` | Whether the device is enabled when created. |
-| `max_rate_hz` | Device-specific | Maximum measurement rate the device can sustain (Hz, with tenths precision), used by the scheduler to calculate measurement-group divisors. |
+| `max_rate_hz` | Device-specific | Maximum measurement rate the device can sustain (Hz), used by the scheduler to calculate measurement-group divisors. |
 
 Category-level structures add the following fields:
 

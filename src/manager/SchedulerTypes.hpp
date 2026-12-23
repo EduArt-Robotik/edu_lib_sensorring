@@ -153,42 +153,13 @@ struct SensorGroupSchedule {
  * @brief Compute the base tick rate using the fastest sensor group as reference.
  *
  * The fastest group's max_rate_hz becomes the base tick rate.
- * All other groups get integer divisors rounded from base / target.
+ * Choose the smallest integer divisor that respects each group's maximum.
  *
  * @param[in,out] groups  Groups with max_rate_hz filled in. Divisor and effective_rate_hz are computed.
- * @return Base tick rate in Hz (tenths precision).
+ * @return Base tick rate in Hz, or zero when no positive rate is configured.
+ * @throws std::invalid_argument If the required divisor cannot be represented.
  */
-inline double computeScheduleFastest(std::vector<SensorGroupSchedule>& groups) {
-  if (groups.empty()) {
-    return 0.0;
-  }
-
-  // Find the fastest max_rate — this becomes the base tick rate.
-  double base_rate = 0.0;
-  for (auto& g : groups) {
-    base_rate = std::max(base_rate, g.max_rate_hz);
-  }
-
-  if (base_rate <= 0.0) {
-    return 0.0;
-  }
-
-  // Round base_rate to tenths.
-  base_rate = std::round(base_rate * 10.0) / 10.0;
-
-  // Compute integer divisors.
-  for (auto& g : groups) {
-    if (g.max_rate_hz <= 0.0) {
-      g.divisor = 1;
-    } else {
-      double raw_divisor = base_rate / g.max_rate_hz;
-      g.divisor          = std::max(1u, static_cast<unsigned int>(std::round(raw_divisor)));
-    }
-    g.effective_rate_hz = base_rate / static_cast<double>(g.divisor);
-  }
-
-  return base_rate;
-}
+double computeScheduleFastest(std::vector<SensorGroupSchedule>& groups);
 
 /**
  * @brief Compute the base tick rate by finding the best common multiple.

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -658,6 +659,47 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Worker publishes the next frame after 
   CHECK(status == std::future_status::ready);
   CHECK(sensor.requests >= 2);
   CHECK(group(0).consecutive_failures == 0);
+}
+
+TEST_CASE("Fastest schedule respects group rate limits") {
+  std::vector<SensorGroupSchedule> groups(3);
+  groups[0].max_rate_hz = 14.0;
+  groups[1].max_rate_hz = 10.0;
+  groups[2].max_rate_hz = 5.0;
+  CHECK(computeScheduleFastest(groups) == 14.0);
+  CHECK(groups[0].effective_rate_hz == 14.0);
+  CHECK(groups[1].effective_rate_hz == 7.0);
+  CHECK(groups[2].divisor == 3);
+  groups[0].max_rate_hz = 30.0;
+  CHECK(computeScheduleFastest(groups) == 30.0);
+  CHECK(groups[1].divisor == 3);
+  CHECK(groups[2].divisor == 6);
+  groups[0].max_rate_hz = 2.1;
+  groups[1].max_rate_hz = 0.7;
+  groups[2].max_rate_hz = 0.5;
+  CHECK(computeScheduleFastest(groups) == 2.1);
+  CHECK(groups[1].divisor == 3);
+  CHECK(groups[2].divisor == 5);
+}
+
+TEST_CASE("Fractional base rates and limits just below a divisor boundary are preserved") {
+  std::vector<SensorGroupSchedule> groups(3);
+  groups[0].max_rate_hz = 14.96;
+  groups[1].max_rate_hz = 7.48;
+  groups[2].max_rate_hz = 7.479;
+  CHECK(computeScheduleFastest(groups) == 14.96);
+  CHECK(groups[1].divisor == 2);
+  CHECK(groups[2].divisor == 3);
+  for (const auto& group : groups) {
+    CHECK(group.effective_rate_hz <= group.max_rate_hz);
+  }
+}
+
+TEST_CASE("Unrepresentable rate ratios cannot wrap the scheduler divisor") {
+  std::vector<SensorGroupSchedule> groups(2);
+  groups[0].max_rate_hz = 15.0;
+  groups[1].max_rate_hz = 1e-12;
+  CHECK_THROWS_AS(computeScheduleFastest(groups), std::invalid_argument);
 }
 
 } // namespace eduart::sensorring::manager

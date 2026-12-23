@@ -113,14 +113,14 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
       _htpa32_devices.push_back(ht);
   }
 
+  buildSchedule();
+  buildFetchOrder();
+
   // Populate action queues for managed operation.
   ActionQueue::setGlobalQueue(_action_queue.get());
   for (auto* dev : _sensor_ring->getDevices()) {
     dev->setQueue(_action_queue.get());
   }
-
-  buildSchedule();
-  buildFetchOrder();
 
   _manager_state = ManagerState::Initialized;
 }
@@ -1027,7 +1027,7 @@ void MeasurementManagerImpl::handleFrameFailure(SensorGroupSchedule& group, cons
 
 void MeasurementManagerImpl::advanceTick() {
   using Clock       = std::chrono::steady_clock;
-  const auto period = std::max(Clock::duration{ 1 }, std::chrono::duration_cast<Clock::duration>(_tick_period));
+  const auto period = std::max(Clock::duration{ 1 }, std::chrono::ceil<Clock::duration>(_tick_period));
   const auto now    = Clock::now();
   ++_tick_count;
   _next_tick_time += period;
