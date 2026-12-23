@@ -166,19 +166,102 @@ the `MeasurementManager`, communication-interface parameters to
 `SensorRingFactory::addInterface()`, board parameters to `expectBoard()`, and
 device parameters to `expectDevice()` or `setDefaultDeviceParams()`.
 
-### Error Handling
+### Measurement Transfers
 
-The manager polls acquisitions and fetches by sensor type. A group publishes
-only after all its fetches succeed. An isolated failed acquisition or fetch
-drops that group's frame. A failed fetch leaves the next acquisition in flight.
-Elapsed scheduling slots are skipped to avoid catch-up bursts.
+The worker and `measureSome()` use the same non-blocking state machine.
+Each tick sends all due depth triggers in one pass across sensor types and
+interfaces. Commands still take time to reach the boards. No transfer or
+ready wait separates these triggers.
 
-Depth responses are checked against the sequence expected by the current
-operation. HTPA32 responses and empty frames from older VL53L8CX firmware
-have no usable sequence identifier. After abandoning a wait for one of these
-groups, the manager delays new operations for one additional `timeout` interval
-to let late replies drain. Replies that arrive beyond that interval cannot be
-distinguished from a current untagged reply.
+Each communication interface has an ordered list of sensors, one active
+transfer future, and an interface-specific deadline. An idle interface can advance from
+VL53L8CX to TMF8829 while another interface is still transferring VL53L8CX.
+Within a type, sensors follow ring order. The manager waits for all active
+depth transfers to finish, then publishes each successful type through its
+sensor callbacks. This lets `depthSensors().subscribeAll()` receive a combined
+measurement before any HTPA32 transfer starts. Thermal acquisition can run
+alongside depth work. A late thermal ready notice delays only the thermal
+phase of that tick.
+
+### Choosing when to acquire depth
+
+The scheduler starts in direct mode and makes one decision for all depth types.
+
+| Mode | Work in one tick |
+| --- | --- |
+| Direct | Trigger N, wait for N, fetch and publish N. |
+| Pipelined | Wait for N, trigger N+1, fetch and publish N while N+1 runs. |
+
+Entering pipelined mode takes one trigger-only depth round. Results are
+collected on the next base tick, including those from slower groups that
+are not due for another trigger yet. When overlap ends, the manager fetches
+the outstanding depth round without retriggering depth. Due depth slots
+during that drain count as skipped. Thermal keeps its own divisor.
+
+`DepthPipeline` uses successful rounds containing all configured depth types.
+The sample is the longest observed depth acquisition plus elapsed time for
+the depth transfer pass across all interfaces. The receive callback records
+the ready time, so sleeping until the next tick does not inflate acquisition
+time.
+
+At startup and after a measurement reset, the manager collects five such
+rounds in direct mode and publishes their results as usual. It enables
+pipelining if at least four samples reach 95% of the base period and all
+five have a safe transfer margin. One info message reports the decision.
+A second reports the initial rate estimate and target tick rate. The estimate
+is the reciprocal of the mean combined depth acquisition and transfer time.
+It excludes thermal work, publication callbacks, and scheduled idle time.
+Subsequent info messages report mode changes and their cause.
+
+After startup, two consecutive samples at or above 95% of the base period
+enable overlap. Eight consecutive samples at or below 80% disable it.
+A sample outside the applicable range resets the corresponding counter.
+
+For each type, the last fetch request must start before 90% of the earliest
+observed ready time for that type. Otherwise the scheduler stays in direct
+mode or drains the pipeline immediately. A detected frame replacement also
+resets the policy. Other isolated failures do not change the mode. This margin
+reduces the chance of firmware replacing an unfetched frame. It cannot guarantee
+timing on a busy bus.
+
+### Sequence checks and recovery
+
+All depth types triggered together share one acquisition sequence. Slower
+types skip the intervening numbers. The protocol carries the low eight bits.
+The manager checks depth replies against those bits and publishes the full
+host sequence in `header.frame_id`. An all-zero VL53L8CX payload fails the
+fetch, even when the expected sequence byte is zero. A frame with no valid
+points and a matching nonzero sequence remains valid.
+For example, wire IDs 255 and 0 correspond to host IDs 255 and 256 on the
+first wrap. The host counter continues across measurement retries.
+
+`depthSensors().subscribeAll()` discards an incomplete frame as soon as the
+sequence changes. Combined callbacks run only for successful rounds shared
+by all subscribed depth sensors. Individual subscriptions continue receiving
+the successful types even when another type misses a frame. Thermal groups
+retain their existing untagged aggregation behavior.
+
+`Sensor::acquire()` returns the ready timestamp and `Sensor::transfer()`
+reports whether the requested frame was replaced. Both use the same waits
+as the boolean `measure()` and `fetch()` APIs.
+
+Depth fetch requests select the board's available buffer. The manager checks
+the returned sequence independently of the next acquisition's ready notice.
+
+- If N+1 is already ready before the fetch of N, leave N+1 on the board.
+- If the board swaps buffers during the request and returns a valid N+1,
+  keep the decoded measurement on that sensor. Skip its transfer when
+  draining N+1 and publish it only with its own group.
+- In both cases the affected group loses N. Unrelated sequence numbers leave
+  the wait active. Thermal replies have no sequence tag.
+
+An isolated failure drops the affected group frame. The manager finishes
+outstanding transfers before escalating a fetch failure. A failed send,
+broken future or transfer timeout follows the same group recovery policy as
+an invalid frame. Abandoning a wait does not stop transmission on the board.
+After abandoning a thermal acquisition or transfer, the manager delays new
+operations for the thermal group by one timeout interval.
+Very late untagged replies can still be mistaken for current ones.
 
 Measurement recovery verifies both acquisition and fetch before reporting a
 successful restart. The retry budget is replenished when normal pipelined

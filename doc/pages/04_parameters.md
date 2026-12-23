@@ -40,13 +40,29 @@ factory.setDefaultDeviceParams(light_params);
 | `missed_cycle_warning_window` | `10000 ms` | Positive rolling observation window. Warnings require at least 20 slot outcomes in the window. Increase it for groups that run too slowly to reach 20 outcomes. In Python, set `missed_cycle_warning_window_ms` in milliseconds. |
 | `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or fetch failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
 
-Configured rates are scheduling targets. After an overrun, the manager skips
-elapsed slots and resumes on the schedule. It can still deliver a complete
-frame from a transfer that finishes after the next scheduled tick. Incomplete
-frames are dropped for the affected sensor group. The manager calculates the
-rate shortfall by dividing skipped and failed slots by all recorded slot
-outcomes (completed, skipped, and failed) in the observation window. Only
-failed acquisitions or fetches contribute to the consecutive failure threshold.
+The fastest group sets the base tick rate. The scheduler rounds the ratio
+of the base rate to each group's target to an integer divisor. Warnings use
+the resulting scheduled rate.
+
+The manager normally fetches depth measurements as soon as they are ready.
+When measured acquisition and transfer times approach the base period, it
+can overlap the next acquisition with the current transfers. For example,
+60 ms of acquisition and 30 ms of transfers fit a 5 Hz tick (200 ms).
+At 15 Hz (66.7 ms), overlap is required. The manager uses observed timing
+and a safety margin for buffer replacement. See
+[Choosing when to acquire depth](04_dev_doc.md#choosing-when-to-acquire-depth).
+
+Interfaces transfer in parallel, one sensor at a time per interface.
+The timeout limits individual waits and does not guarantee a frame rate.
+During the first five successful complete depth rounds, the manager publishes
+each result and starts the next tick immediately if the current tick overruns.
+These calibration ticks do not incur skipped slots for elapsed time.
+After calibration, the manager skips elapsed slots on overrun. A late but complete
+frame can still be delivered. Incomplete frames are dropped for the
+affected sensor group. The rate shortfall is the fraction of all recorded
+outcomes in the observation window that were skipped or failed. The hard
+limit still applies to failed frames during calibration and to skipped
+slots during later mode changes.
 
 A warning reports the group's scheduled and achieved rates, skipped slots,
 failed frames, and most recent fetch duration. The warning clears when the
