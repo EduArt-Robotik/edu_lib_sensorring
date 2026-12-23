@@ -12,27 +12,6 @@ namespace sensorring {
 
 namespace device {
 
-template <typename Result> template <typename T> std::future<T> Sensor::Pending<Result>::begin() {
-  return _promise.template emplace<std::promise<T> >().get_future();
-}
-
-template <typename Result> bool Sensor::Pending<Result>::active() const {
-  return !std::holds_alternative<std::monostate>(_promise);
-}
-
-template <typename Result> void Sensor::Pending<Result>::reset() {
-  _promise.template emplace<std::monostate>();
-}
-
-template <typename Result> void Sensor::Pending<Result>::complete(Result result) {
-  if (auto* simple = std::get_if<std::promise<bool> >(&_promise)) {
-    simple->set_value(result.success);
-  } else if (auto* detailed = std::get_if<std::promise<Result> >(&_promise)) {
-    detailed->set_value(result);
-  }
-  reset();
-}
-
 Sensor::Sensor(DeviceID id, com::ComInterface* interface, com::ComEndpoint target)
     : Device(id, interface, target)
     , _state(DeviceState::Undefined) {
@@ -44,22 +23,14 @@ const com::ComInterface* Sensor::getInterface() const noexcept {
   return _interface;
 }
 
-std::future<bool> Sensor::measure(std::uint8_t sequence_number) {
-  return measureImpl<bool>(sequence_number);
-}
-
-std::future<Sensor::AcquisitionResult> Sensor::acquire(std::uint8_t sequence_number) {
-  return measureImpl<AcquisitionResult>(sequence_number);
-}
-
-template <typename T> std::future<T> Sensor::measureImpl(std::uint8_t sequence_number) {
-  std::future<T> future;
+std::future<Sensor::AcquisitionResult> Sensor::measure(std::uint8_t sequence_number) {
+  std::future<AcquisitionResult> future;
   {
     std::lock_guard<std::mutex> state_lock(_state_mutex);
     std::lock_guard<std::mutex> promise_lock(_promise_mutex);
     _expected_ready_sequence = sequence_number;
     _data_ready              = false;
-    future                   = _data_available_promise.begin<T>();
+    future                   = _acquisition_promise.emplace().get_future();
   }
   if (!sendMeasurementRequest(sequence_number)) {
     setDataAvailableReady(false);
@@ -67,20 +38,8 @@ template <typename T> std::future<T> Sensor::measureImpl(std::uint8_t sequence_n
   return future;
 }
 
-std::future<bool> Sensor::fetch() {
-  return fetchImpl<bool>(std::nullopt);
-}
-
-std::future<bool> Sensor::fetch(std::uint8_t sequence_number) {
-  return fetchImpl<bool>(sequence_number);
-}
-
-std::future<Sensor::TransferResult> Sensor::transfer(std::optional<std::uint8_t> expected, std::optional<std::uint8_t> pending) {
-  return fetchImpl<TransferResult>(expected, pending);
-}
-
-template <typename T> std::future<T> Sensor::fetchImpl(std::optional<std::uint8_t> sequence_number, std::optional<std::uint8_t> pending) {
-  std::future<T> future;
+std::future<Sensor::TransferResult> Sensor::fetch(std::optional<std::uint8_t> expected, std::optional<std::uint8_t> pending) {
+  std::future<TransferResult> future;
   {
     std::lock_guard<std::mutex> state_lock(_state_mutex);
     _state = DeviceState::Ok;
@@ -89,12 +48,13 @@ template <typename T> std::future<T> Sensor::fetchImpl(std::optional<std::uint8_
     // A ready notice for N+1 means N may already have been replaced.
     // Leave N+1 on the board for the next round. The alternate sequence
     // check below covers a swap racing the transmission request.
-    future = _measurement_promise.begin<T>();
+    future = _transfer_promise.emplace().get_future();
     if (pending && _data_ready) {
-      _measurement_promise.complete({ false, true });
+      _transfer_promise->set_value({ false, true });
+      _transfer_promise.reset();
       return future;
     }
-    _expected_fetch_sequence    = sequence_number;
+    _expected_fetch_sequence    = expected;
     _alternate_sequence         = pending;
     _frame_replaced             = false;
     _fetch_requested_at         = std::chrono::steady_clock::now();
@@ -106,43 +66,47 @@ template <typename T> std::future<T> Sensor::fetchImpl(std::optional<std::uint8_
   return future;
 }
 
-std::future<bool> Sensor::beginMeasurementWait() {
+std::future<Sensor::TransferResult> Sensor::beginMeasurementWait() {
   std::lock_guard<std::mutex> lock(_promise_mutex);
 
   _expected_fetch_sequence.reset();
   _alternate_sequence.reset();
   _frame_replaced = false;
-  return _measurement_promise.begin<bool>();
+  return _transfer_promise.emplace().get_future();
 }
 
 void Sensor::setMeasurementReady(bool success) {
   std::lock_guard<std::mutex> lock(_promise_mutex);
-  _measurement_promise.complete({ success, _frame_replaced });
+  if (_transfer_promise) {
+    _transfer_promise->set_value({ success, _frame_replaced });
+    _transfer_promise.reset();
+  }
 }
 
-std::future<bool> Sensor::beginDataAvailableWait() {
+std::future<Sensor::AcquisitionResult> Sensor::beginDataAvailableWait() {
   std::lock_guard<std::mutex> lock(_promise_mutex);
   _expected_ready_sequence.reset();
   _data_ready = false;
-  return _data_available_promise.begin<bool>();
+  return _acquisition_promise.emplace().get_future();
 }
 
 void Sensor::setDataAvailableReady(bool success) {
   std::lock_guard<std::mutex> lock(_promise_mutex);
-  if (_data_available_promise.active()) {
+  if (_acquisition_promise) {
     _data_ready = success;
-    _data_available_promise.complete({ success, std::chrono::steady_clock::now() });
+    _acquisition_promise->set_value({ success, std::chrono::steady_clock::now() });
+    _acquisition_promise.reset();
   }
 }
 
 bool Sensor::acceptsDataAvailableResponse(std::uint8_t sequence_number) {
   std::lock_guard<std::mutex> lock(_promise_mutex);
-  return _data_available_promise.active() && (!_expected_ready_sequence || *_expected_ready_sequence == sequence_number);
+  return _acquisition_promise && (!_expected_ready_sequence || *_expected_ready_sequence == sequence_number);
 }
 
 bool Sensor::acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_number) {
   std::unique_lock<std::mutex> lock(_promise_mutex);
-  if (!_measurement_promise.active()) {
+  if (!_transfer_promise) {
     return false;
   }
   if (!_expected_fetch_sequence || _expected_fetch_sequence == sequence_number) {
@@ -169,13 +133,13 @@ bool Sensor::acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_num
 void Sensor::cancelDataAvailableWait() {
   std::lock_guard<std::mutex> state_lock(_state_mutex);
   std::lock_guard<std::mutex> promise_lock(_promise_mutex);
-  _data_available_promise.reset();
+  _acquisition_promise.reset();
 }
 
 void Sensor::cancelMeasurementWait() {
   std::lock_guard<std::mutex> state_lock(_state_mutex);
   std::lock_guard<std::mutex> promise_lock(_promise_mutex);
-  _measurement_promise.reset();
+  _transfer_promise.reset();
 }
 
 void Sensor::resetSensorState() {
@@ -184,8 +148,8 @@ void Sensor::resetSensorState() {
 
   {
     std::lock_guard<std::mutex> promise_lock(_promise_mutex);
-    _data_available_promise.reset();
-    _measurement_promise.reset();
+    _acquisition_promise.reset();
+    _transfer_promise.reset();
   }
 
   onResetSensorState();
@@ -197,7 +161,7 @@ void Sensor::clearDataFlag() {
 
   {
     std::lock_guard<std::mutex> promise_lock(_promise_mutex);
-    _measurement_promise.reset();
+    _transfer_promise.reset();
   }
 
   onClearDataFlag();

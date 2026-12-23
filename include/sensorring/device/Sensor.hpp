@@ -13,7 +13,6 @@
 #include <future>
 #include <mutex>
 #include <optional>
-#include <variant>
 
 #include "sensorring/device/Device.hpp"
 #include "sensorring/device/types/DeviceState.hpp"
@@ -73,7 +72,7 @@ public:
    * @param[in] sequence_number Sequence number sent with the measurement request.
    * @return Future containing the acquisition status and completion time.
    */
-  std::future<AcquisitionResult> acquire(std::uint8_t sequence_number);
+  std::future<AcquisitionResult> measure(std::uint8_t sequence_number);
 
   /**
    * @brief Request transmission of a completed measurement.
@@ -85,18 +84,7 @@ public:
    * @param[in] pending Sequence number of the next acquisition, if one is in progress.
    * @return Future reporting whether the transfer succeeded and whether the frame was replaced.
    */
-  std::future<TransferResult> transfer(std::optional<std::uint8_t> expected = std::nullopt, std::optional<std::uint8_t> pending = std::nullopt);
-
-  // -- state / measurement synchronisation --
-  std::future<bool> measure(std::uint8_t sequence_number);
-  std::future<bool> fetch();
-
-  /**
-   * @brief Request transmission of a completed measurement and check its sequence number.
-   * @param[in] sequence_number Sequence number expected in the response.
-   * @return Future that resolves to @c true if the measurement is received successfully.
-   */
-  std::future<bool> fetch(std::uint8_t sequence_number);
+  std::future<TransferResult> fetch(std::optional<std::uint8_t> expected = std::nullopt, std::optional<std::uint8_t> pending = std::nullopt);
 
   /// @brief Cancel the pending wait for a data-ready notification.
   void cancelDataAvailableWait();
@@ -105,10 +93,10 @@ public:
   void cancelMeasurementWait();
 
   /**
-   * @brief Begin an asynchronous wait for the next measurement trigger.
-   * @return Future that resolves to @c true when the measurement trigger fires, or @c false on shutdown.
+   * @brief Wait for a measurement transfer without sending a request.
+   * @return Future containing the transfer status. Cancellation breaks the promise.
    */
-  std::future<bool> beginMeasurementWait();
+  std::future<TransferResult> beginMeasurementWait();
 
   /**
    * @brief Satisfy the pending measurement-wait future.
@@ -117,10 +105,10 @@ public:
   void setMeasurementReady(bool success);
 
   /**
-   * @brief Begin an asynchronous wait for new data to become available.
-   * @return Future that resolves to @c true when data is available, or @c false on shutdown.
+   * @brief Wait for an acquisition to complete without sending a request.
+   * @return Future containing the acquisition status and completion time. Cancellation breaks the promise.
    */
-  std::future<bool> beginDataAvailableWait();
+  std::future<AcquisitionResult> beginDataAvailableWait();
 
   /**
    * @brief Satisfy the pending data-available-wait future.
@@ -149,25 +137,12 @@ protected:
   mutable std::mutex _state_mutex;
 
 private:
-  // The boolean and detailed APIs share a single outstanding wait. Replacing
-  // or cancelling a wait breaks the old promise, regardless of its type.
-  template <typename Result> class Pending {
-  public:
-    template <typename T> std::future<T> begin();
-    bool active() const;
-    void reset();
-    void complete(Result result);
-
-  private:
-    std::variant<std::monostate, std::promise<bool>, std::promise<Result> > _promise;
-  };
-
+  // Each operation has one outstanding wait. Cancelling or replacing it
+  // breaks the corresponding promise without affecting the other operation.
   std::mutex _promise_mutex;
-  Pending<AcquisitionResult> _data_available_promise;
-  Pending<TransferResult> _measurement_promise;
+  std::optional<std::promise<AcquisitionResult> > _acquisition_promise;
+  std::optional<std::promise<TransferResult> > _transfer_promise;
 
-  template <typename T> std::future<T> measureImpl(std::uint8_t sequence_number);
-  template <typename T> std::future<T> fetchImpl(std::optional<std::uint8_t> sequence_number, std::optional<std::uint8_t> pending = std::nullopt);
   // Managed transfers can receive the next acquisition if firmware has
   // already replaced the requested frame. Keep the decoded result for that tick.
   std::optional<std::uint8_t> _alternate_sequence;

@@ -64,7 +64,7 @@ The following examples show how to use the Sensor Ring library in your own Pytho
 
 ### Measurement Rate Examples
 
-In Python, use `MeasurementManager` to drive measurement and data fetching. The low-level C++ methods `Sensor::measure()` and `Sensor::fetch()` return `std::future<bool>` and are not exposed in Python.
+In Python, use `MeasurementManager` to drive measurement and data fetching. The [low-level C++ sensor API](04_dev_doc.md#low-level-c-sensor-api) returns typed futures and is not exposed in Python.
 
 The first two examples are **functionally identical**: both use `SensorRingFactory`
 for auto-discovery and display the current ToF and thermal measurement rates on

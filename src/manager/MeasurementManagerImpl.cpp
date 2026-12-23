@@ -770,11 +770,11 @@ void MeasurementManagerImpl::launchNextFetches() {
       bus.deadline              = now + _params.timeout;
       try {
         if (_pass == TransferPass::Thermal) {
-          bus.active = target.sensor->transfer();
+          bus.active = target.sensor->fetch();
         } else if (group.has_pending_request) {
-          bus.active = target.sensor->transfer(static_cast<std::uint8_t>(group.fetch_sequence), static_cast<std::uint8_t>(group.pending_sequence));
+          bus.active = target.sensor->fetch(static_cast<std::uint8_t>(group.fetch_sequence), static_cast<std::uint8_t>(group.pending_sequence));
         } else {
-          bus.active = target.sensor->transfer(static_cast<std::uint8_t>(group.fetch_sequence));
+          bus.active = target.sensor->fetch(static_cast<std::uint8_t>(group.fetch_sequence));
         }
       } catch (const std::exception&) {
         target.sensor->cancelMeasurementWait();
@@ -959,7 +959,7 @@ void MeasurementManagerImpl::requestGroup(SensorGroupSchedule& group, unsigned i
   group.pending_sequence    = sequence;
   group.has_pending_request = true;
   for (auto* sensor : group.sensors) {
-    group.measurement_futures.emplace_back(sensor->acquire(static_cast<std::uint8_t>(sequence)));
+    group.measurement_futures.emplace_back(sensor->measure(static_cast<std::uint8_t>(sequence)));
   }
 }
 

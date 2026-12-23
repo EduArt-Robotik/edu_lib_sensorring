@@ -62,7 +62,7 @@ TEST_CASE("VL53L8CX validates the complete depth payload and its sequence", "[Se
 
   SECTION("All-zero replies fail even when zero is expected or pending") {
     const auto expected = GENERATE(0, 37, 255);
-    auto result         = sensor.transfer(expected, static_cast<std::uint8_t>(expected + 1));
+    auto result         = sensor.fetch(expected, static_cast<std::uint8_t>(expected + 1));
     VL53L8CX_DeviceTestAccess::receive(sensor, payload);
     REQUIRE(result.wait_for(0s) == std::future_status::ready);
     auto transfer = result.get();
@@ -75,7 +75,7 @@ TEST_CASE("VL53L8CX validates the complete depth payload and its sequence", "[Se
     payload[3]  = 4;
     VL53L8CX_DeviceTestAccess::receive(sensor, payload);
     REQUIRE(result.wait_for(0s) == std::future_status::ready);
-    CHECK(result.get());
+    CHECK(result.get().success);
   }
   SECTION("An empty point cloud still requires a matching sequence") {
     auto result = sensor.fetch(37);
@@ -85,7 +85,7 @@ TEST_CASE("VL53L8CX validates the complete depth payload and its sequence", "[Se
     payload[0] = 37;
     VL53L8CX_DeviceTestAccess::receive(sensor, payload);
     REQUIRE(result.wait_for(0s) == std::future_status::ready);
-    CHECK(result.get());
+    CHECK(result.get().success);
   }
 }
 
@@ -153,14 +153,60 @@ TEST_CASE("Sensor measure and fetch share common completion handling", "[Sensor]
   REQUIRE(sensor.measurement_requests == 1);
   REQUIRE(sensor.last_measurement_sequence == 37);
   REQUIRE(measurement.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+  const auto before = std::chrono::steady_clock::now();
   sensor.setDataAvailableReady(true);
-  REQUIRE(measurement.get());
+  const auto completed = measurement.get();
+  REQUIRE(completed.success);
+  CHECK(completed.ready_at >= before);
+  CHECK(completed.ready_at <= std::chrono::steady_clock::now());
 
   auto fetched = sensor.fetch();
   REQUIRE(sensor.transmission_requests == 1);
   REQUIRE(fetched.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
   sensor.setMeasurementReady(true);
-  REQUIRE(fetched.get());
+  const auto transfer = fetched.get();
+  REQUIRE(transfer.success);
+  CHECK_FALSE(transfer.replaced);
+}
+
+TEST_CASE("Passive sensor waits are independent and report failures", "[Sensor]") {
+  MockDepthSensor sensor;
+  auto abandoned   = sensor.beginDataAvailableWait();
+  auto transfer    = sensor.beginMeasurementWait();
+  auto acquisition = sensor.beginDataAvailableWait();
+  REQUIRE_THROWS_AS(abandoned.get(), std::future_error);
+  sensor.setDataAvailableReady(false);
+  sensor.setMeasurementReady(false);
+  CHECK_FALSE(acquisition.get().success);
+  const auto result = transfer.get();
+  CHECK_FALSE(result.success);
+  CHECK_FALSE(result.replaced);
+  CHECK(sensor.measurement_requests == 0);
+  CHECK(sensor.transmission_requests == 0);
+}
+
+TEST_CASE("A decoded successor is distinct from a frame already replaced before fetching", "[Sensor]") {
+  MockDepthSensor sensor;
+  auto acquisition = sensor.measure(0);
+  SECTION("Replacement before the request") {
+    sensor.receiveReady(0);
+    REQUIRE(acquisition.get().success);
+    auto transfer = sensor.fetch(255, 0);
+    REQUIRE(transfer.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const auto result = transfer.get();
+    CHECK_FALSE(result.success);
+    CHECK(result.replaced);
+    CHECK(sensor.transmission_requests == 0);
+  }
+  SECTION("Replacement in flight") {
+    auto transfer = sensor.fetch(255, 0);
+    sensor.receiveFrame(0);
+    REQUIRE(transfer.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const auto result = transfer.get();
+    CHECK(result.success);
+    CHECK(result.replaced);
+    CHECK(sensor.transmission_requests == 1);
+  }
 }
 
 TEST_CASE("An abandoned fetch cannot complete a later sequenced fetch", "[Sensor]") {
@@ -175,13 +221,13 @@ TEST_CASE("An abandoned fetch cannot complete a later sequenced fetch", "[Sensor
   sensor.receiveReady(37);
   CHECK(acquisition.wait_for(0s) == std::future_status::timeout);
   sensor.receiveReady(38);
-  REQUIRE(acquisition.get());
+  REQUIRE(acquisition.get().success);
 
   auto current = sensor.fetch(38);
   sensor.receiveFrame(37);
   CHECK(current.wait_for(0s) == std::future_status::timeout);
   sensor.receiveFrame(38);
-  REQUIRE(current.get());
+  REQUIRE(current.get().success);
 }
 
 TEST_CASE("Rejected depth sequences identify the pending fetch without completing it", "[Sensor]") {
@@ -203,13 +249,13 @@ TEST_CASE("Rejected depth sequences identify the pending fetch without completin
   CHECK(logs[1].first == LogVerbosity::Debug);
   CHECK(first.wait_for(0s) == std::future_status::timeout);
   sensor.receiveFrame(255);
-  REQUIRE(first.get());
+  REQUIRE(first.get().success);
   auto second = sensor.fetch(0);
   sensor.receiveFrame(255);
   REQUIRE(logs.size() == 3);
   CHECK(logs.back().first == LogVerbosity::Warning);
   sensor.receiveFrame(0);
-  REQUIRE(second.get());
+  REQUIRE(second.get().success);
   CHECK(logs.size() == 3);
 }
 

@@ -243,9 +243,29 @@ by all subscribed depth sensors. Individual subscriptions continue receiving
 the successful types even when another type misses a frame. Thermal groups
 retain their existing untagged aggregation behavior.
 
-`Sensor::acquire()` returns the ready timestamp and `Sensor::transfer()`
-reports whether the requested frame was replaced. Both use the same waits
-as the boolean `measure()` and `fetch()` APIs.
+### Low-level C++ sensor API
+
+`Sensor::measure(sequence)` returns a future of `Sensor::AcquisitionResult`.
+Check `success` before using `ready_at`, the steady-clock timestamp recorded
+when the wait completed. `Sensor::fetch(expected, pending)` returns a future
+of `Sensor::TransferResult`. Pass the pending sequence only when overlapping
+acquisitions. For untagged thermal transfers use `fetch()`.
+
+| `success` | `replaced` | Meaning |
+| --- | --- | --- |
+| true | false | The requested measurement was decoded. |
+| true | true | The next measurement was decoded. Keep it for its own round. |
+| false | false | The transfer failed. |
+| false | true | The requested frame was replaced and no valid successor was decoded. |
+
+When migrating from boolean futures, read the result once with `get()` and
+check its fields. For pipelined transfers, only `success && !replaced`
+identifies a valid result for the requested round. The passive waits
+`beginDataAvailableWait()` and `beginMeasurementWait()` return the same
+acquisition and transfer result types respectively, without sending requests.
+Cancelling or replacing a pending wait breaks its promise.
+
+### Transfer recovery
 
 Depth fetch requests select the board's available buffer. The manager checks
 the returned sequence independently of the next acquisition's ready notice.
