@@ -196,9 +196,7 @@ The scheduler starts in direct mode and makes one decision for all depth types.
 
 Entering pipelined mode takes one trigger-only depth round. Results are
 collected on the next base tick, including those from slower groups that
-are not due for another trigger yet. When overlap ends, the manager fetches
-the outstanding depth round without retriggering depth. Due depth slots
-during that drain count as skipped. Thermal keeps its own divisor.
+are not due for another trigger yet. Thermal keeps its own divisor.
 
 `DepthPipeline` uses successful rounds containing all configured depth types.
 The sample is the longest observed depth acquisition plus elapsed time for
@@ -206,25 +204,37 @@ the depth transfer pass across all interfaces. The receive callback records
 the ready time, so sleeping until the next tick does not inflate acquisition
 time.
 
-At startup and after a measurement reset, the manager collects five such
-rounds in direct mode and publishes their results as usual. It enables
-pipelining if at least four samples reach 95% of the base period and all
-five have a safe transfer margin. One info message reports the decision.
-A second reports the initial rate estimate and target tick rate. The estimate
-is the reciprocal of the mean combined depth acquisition and transfer time.
-It excludes thermal work, publication callbacks, and scheduled idle time.
-Subsequent info messages report mode changes and their cause.
+At startup and after a full board reset, the manager runs in direct mode
+and publishes successful measurements as usual. Each normal round in which
+all depth groups are due counts as one attempt, even if acquisition or fetch
+fails. Partial schedules and recovery transfers do not count. If fewer than
+five rounds succeed in ten attempts, the manager logs a warning and keeps
+direct mode.
 
-After startup, two consecutive samples at or above 95% of the base period
-enable overlap. Eight consecutive samples at or below 80% disable it.
-A sample outside the applicable range resets the corresponding counter.
+During calibration, an overrun starts the next logical tick immediately.
+This preserves the group divisors and ensures that slower groups get their
+turn. Timeouts, consecutive failure counts and recovery remain active.
+After the final calibration tick, the manager starts a fresh rate observation
+window and resumes skipping elapsed slots. Schedules without depth sensors
+start rate monitoring immediately.
 
-For each type, the last fetch request must start before 90% of the earliest
-observed ready time for that type. Otherwise the scheduler stays in direct
-mode or drains the pipeline immediately. A detected frame replacement also
-resets the policy. Other isolated failures do not change the mode. This margin
-reduces the chance of firmware replacing an unfetched frame. It cannot guarantee
-timing on a busy bus.
+With five samples, the manager enables pipelining if at least four reach
+95% of the base period and all five have a safe transfer margin.
+One info message reports the decision.
+A second message reports the estimated direct and pipelined rates alongside
+the target tick rate. For each round, the direct estimate adds acquisition
+and transfer times. The pipelined estimate assumes full overlap and uses the
+longer of the two times. Each rate is the reciprocal of the corresponding
+mean duration. Both exclude thermal work, publication callbacks, and idle time.
+
+During calibration, each type's last fetch request must start before 90%
+of its earliest observed ready time. If any round misses this margin,
+the manager stays in direct mode. The margin reduces the chance of firmware
+replacing an unfetched frame on a busy bus.
+
+The selected mode stays fixed until a full board reset or a new startup.
+Frame replacements and measurement or communication retries preserve the
+decision.
 
 ### Sequence checks and recovery
 
@@ -273,7 +283,7 @@ the returned sequence independently of the next acquisition's ready notice.
 - If N+1 is already ready before the fetch of N, leave N+1 on the board.
 - If the board swaps buffers during the request and returns a valid N+1,
   keep the decoded measurement on that sensor. Skip its transfer when
-  draining N+1 and publish it only with its own group.
+  fetching N+1 and publish it only with its own group.
 - In both cases the affected group loses N. Unrelated sequence numbers leave
   the wait active. Thermal replies have no sequence tag.
 

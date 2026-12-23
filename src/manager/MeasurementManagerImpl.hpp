@@ -17,7 +17,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <thread>
 #include <vector>
 
@@ -144,10 +143,9 @@ private:
   void startFetches(TransferPass pass);
   void launchNextFetches();
   bool pollActiveFetches();
-  void updatePipeline();
-  void logPipelineMode(const std::string& reason) const;
+  void calibratePipeline();
   void finishFetches();
-  void requestMeasurements(bool thermal_only = false);
+  void requestMeasurements();
   void requestGroup(SensorGroupSchedule& group, unsigned int sequence);
 
   void advanceTick();
@@ -176,11 +174,10 @@ private:
   std::vector<SensorGroupSchedule> _schedule;
   std::atomic<bool> _is_running;
 
-  std::chrono::steady_clock::time_point _cycle_monitor_started;
+  std::optional<std::chrono::steady_clock::time_point> _cycle_monitor_started;
   std::vector<InterfaceFetch> _interfaces;
   DepthPipeline _pipeline;
-  bool _calibration_tick = false;
-  TransferPass _pass     = TransferPass::Depth;
+  TransferPass _pass = TransferPass::Depth;
   std::chrono::steady_clock::time_point _fetch_started{};
   bool _hard_limit_exceeded                   = false;
   bool _recovery_fetch                        = false;

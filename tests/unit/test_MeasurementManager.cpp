@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -130,12 +132,21 @@ struct MeasurementManagerTest {
   }
   void start(bool pipeline = false) {
     buildOrder();
+    manager._phase = Phase::pre_loop_init;
+    steps(1);
     if (pipeline) {
       for (unsigned int i = 0; i < DepthPipeline::startup_rounds; ++i) {
         manager._pipeline.observe(std::chrono::seconds(50), std::chrono::seconds(20), manager._tick_period);
       }
+      manager._cycle_monitor_started = manager._next_tick_time;
     }
     steps(2);
+  }
+  bool monitoring() const { return manager._cycle_monitor_started.has_value(); }
+  void recordOutcomes(std::chrono::milliseconds elapsed, unsigned long completed, unsigned long skipped, unsigned long failed) {
+    const auto now = manager._cycle_monitor_started.value() + elapsed;
+    manager.recordCycleOutcomes(group(0), { now, completed, skipped, failed });
+    manager.updateCycleWarning(group(0), now);
   }
   void nextTick() {
     until(Phase::tick_sleep);
@@ -159,29 +170,42 @@ TEST_CASE("Startup timing averages cover all five direct rounds") {
   for (int i = 0; i < 5; ++i) {
     policy.observe(58ms + i * 1ms, 26ms + i * 2ms, 100ms);
   }
-  CHECK(policy.initialRateHz() > 11.11);
-  CHECK(policy.initialRateHz() < 11.12);
+  CHECK(policy.directRateHz() > 11.11);
+  CHECK(policy.directRateHz() < 11.12);
+  CHECK(policy.pipelinedRateHz() > 16.66);
+  CHECK(policy.pipelinedRateHz() < 16.67);
 }
 
-TEST_CASE("Depth pipeline requires sustained pressure and more headroom to switch back") {
+TEST_CASE("Pipelined rate estimates use the longer phase of each startup round") {
   DepthPipeline policy;
   for (unsigned int i = 0; i < DepthPipeline::startup_rounds; ++i) {
-    policy.observe(60ms, 0ms, 100ms);
+    policy.observe(i % 2 ? 57ms : 65ms, i % 2 ? 65ms : 57ms, 71ms);
   }
-  REQUIRE_FALSE(policy.calibrating());
-  policy.observe(100ms, 0ms, 100ms);
-  policy.observe(92ms, 0ms, 100ms);
-  policy.observe(96ms, 0ms, 100ms);
-  CHECK_FALSE(policy.enabled());
-  policy.observe(97ms, 0ms, 100ms);
-  REQUIRE(policy.enabled());
-  for (int i = 0; i < 20; ++i)
-    policy.observe(85ms, 0ms, 100ms);
-  for (int i = 0; i < 7; ++i)
-    policy.observe(75ms, 0ms, 100ms);
-  CHECK(policy.enabled());
-  policy.observe(75ms, 0ms, 100ms);
-  CHECK_FALSE(policy.enabled());
+  CHECK(std::round(policy.directRateHz() * 10) == 82);
+  CHECK(std::round(policy.pipelinedRateHz() * 10) == 154);
+}
+
+TEST_CASE("Depth pipeline fixes the mode after five complete rounds") {
+  DepthPipeline direct, overlap, unsafe;
+  for (unsigned int i = 0; i < DepthPipeline::startup_rounds; ++i) {
+    direct.observe(60ms, i < 2 ? 10ms : 35ms, 100ms);
+    overlap.observe(60ms, i == 0 ? 10ms : 35ms, 100ms);
+    unsafe.observe(60ms, 35ms, 100ms, i != 0);
+  }
+  REQUIRE_FALSE(direct.calibrating());
+  REQUIRE_FALSE(direct.enabled());
+  REQUIRE(overlap.enabled());
+  REQUIRE_FALSE(unsafe.enabled());
+  const auto rate = overlap.directRateHz();
+  for (int i = 0; i < 10; ++i) {
+    direct.observe(60ms, 40ms, 100ms);
+    overlap.observe(60ms, 10ms, 100ms, false);
+    unsafe.observe(60ms, 40ms, 100ms);
+  }
+  CHECK_FALSE(direct.enabled());
+  CHECK(overlap.enabled());
+  CHECK_FALSE(unsafe.enabled());
+  CHECK(overlap.directRateHz() == rate);
 }
 
 TEST_CASE_METHOD(MeasurementManagerTest, "Slow depth publishes in the acquisition tick without waiting for thermal") {
@@ -273,13 +297,13 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Thermal requests on an idle interface 
   CHECK(c.requests == 1);
 }
 
-TEST_CASE_METHOD(MeasurementManagerTest, "Measured acquisition plus wall time enables overlap and drains back to direct mode") {
+TEST_CASE_METHOD(MeasurementManagerTest, "Startup timing enables overlap even when subsequent rounds are faster") {
   depthOnly();
   group(0).sensors = { &a };
   setPeriod(100ms);
   std::vector<std::string> messages;
   auto subscription = logger::Logger::getInstance()->subscribe([&](logger::LogVerbosity level, const std::string& msg) {
-    if (level == logger::LogVerbosity::Info && (msg.find("Depth pipelining") == 0 || msg.find("Initial rate estimate ") == 0)) {
+    if (level == logger::LogVerbosity::Info && (msg.find("Depth pipelining") == 0 || msg.find("Estimated rate ") == 0)) {
       messages.push_back(msg);
     }
   });
@@ -298,13 +322,14 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Measured acquisition plus wall time en
   REQUIRE(pipelined());
   REQUIRE(messages.size() == 2);
   CHECK(messages[0] == "Depth pipelining enabled");
-  CHECK(messages[1].find("Initial rate estimate ") == 0);
+  CHECK(messages[1].find("Estimated rate ") == 0);
   CHECK(messages[1].find('\n') == std::string::npos);
-  CHECK(messages[1].find(" Hz, target 10.0 Hz.") != std::string::npos);
+  CHECK(messages[1].find(" Hz direct, ") != std::string::npos);
+  CHECK(messages[1].find(" Hz pipelined, target 10.0 Hz.") != std::string::npos);
   CHECK(a.acquisitions == rounds + 1);
   CHECK(a.requests == rounds);
-  constexpr int drain = rounds + 8;
-  for (int i = rounds; i < drain; ++i) {
+  constexpr int total = rounds + 8;
+  for (int i = rounds; i < total; ++i) {
     group(0).requested_at -= 40ms;
     a.ready();
     nextTick();
@@ -313,18 +338,110 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Measured acquisition plus wall time en
     a.respond(i);
     until(Phase::tick_sleep);
   }
+  CHECK(pipelined());
+  CHECK(messages.size() == 2);
+  CHECK(a.publications == total);
+}
+
+TEST_CASE("The fifth successful sample can arrive on the final calibration attempt") {
+  DepthPipeline policy;
+  for (unsigned int i = 0; i < DepthPipeline::max_attempts - DepthPipeline::startup_rounds; ++i) {
+    policy.recordFailure();
+  }
+  for (unsigned int i = 0; i < DepthPipeline::startup_rounds; ++i) {
+    REQUIRE(policy.calibrating());
+    policy.observe(60ms, 40ms, 100ms);
+  }
+  CHECK_FALSE(policy.calibrating());
+  CHECK(policy.enabled());
+}
+
+TEST_CASE_METHOD(MeasurementManagerTest, "Failed common rounds bound calibration and start a fresh watchdog window") {
+  depthOnly();
+  group(0).sensors        = { &a };
+  const bool last_success = GENERATE(true, false);
+  int warnings            = 0;
+  auto subscription       = logger::Logger::getInstance()->subscribe([&](logger::LogVerbosity level, const std::string& msg) {
+    if (level == logger::LogVerbosity::Warning && msg.find("Depth pipelining disabled") == 0) {
+      ++warnings;
+    }
+  });
+  start();
+  for (unsigned int i = 0; i < DepthPipeline::max_attempts; ++i) {
+    REQUIRE_FALSE(monitoring());
+    a.ready();
+    until(Phase::tick_fetch_wait);
+    simulateOverrun();
+    a.respond(i, i % 3 == (last_success ? 0u : 1u));
+    nextTick();
+  }
+  REQUIRE(monitoring());
   CHECK_FALSE(pipelined());
-  REQUIRE(messages.size() == 3);
-  CHECK(messages.back().find("disabled") != std::string::npos);
+  CHECK(warnings == 1);
+  CHECK(a.publications == (last_success ? 4 : 3));
+  CHECK(group(0).cycle_outcomes.empty());
   a.ready();
-  nextTick();
   until(Phase::tick_fetch_wait);
-  CHECK(a.acquisitions == drain + 1);
-  a.respond(drain);
-  nextTick();
-  CHECK(a.publications == drain + 1);
-  CHECK(a.acquisitions == drain + 2);
-  CHECK_FALSE(pipelined());
+  simulateOverrun();
+  a.respond(a.lastRequest);
+  until(Phase::tick_sleep);
+  CHECK(group(0).cycle_totals.completed == 1);
+  CHECK(group(0).cycle_totals.skipped == 1);
+  CHECK(group(0).cycle_totals.failed == 0);
+}
+
+TEST_CASE("Rate warnings require a full window after calibration and clear after recovery") {
+  ManagerParams params;
+  params.missed_cycle_warning_window     = 10s;
+  params.rate_shortfall_warning_fraction = 0.1;
+  MeasurementManagerTest t(params);
+  t.depthOnly();
+  t.group(0).sensors = { &t.a };
+  t.start();
+  for (unsigned int i = 0; i < DepthPipeline::startup_rounds; ++i) {
+    t.a.ready();
+    t.until(MeasurementManagerTest::Phase::tick_fetch_wait);
+    t.a.respond(i);
+    t.nextTick();
+  }
+  REQUIRE(t.monitoring());
+  t.recordOutcomes(9s, 17, 2, 1);
+  CHECK_FALSE(t.group(0).cycle_warning_active);
+  t.recordOutcomes(10s, 1, 0, 0);
+  CHECK(t.group(0).cycle_warning_active);
+  t.recordOutcomes(11s, 19, 0, 0);
+  CHECK(t.group(0).cycle_warning_active);
+  t.recordOutcomes(20s, 1, 0, 0);
+  CHECK_FALSE(t.group(0).cycle_warning_active);
+}
+
+TEST_CASE("The hard limit still rejects a failed calibration frame") {
+  ManagerParams params;
+  params.rate_shortfall_warning_fraction = 0.0;
+  MeasurementManagerTest t(params);
+  t.depthOnly();
+  t.group(0).sensors = { &t.a };
+  t.start();
+  t.a.ready();
+  t.until(MeasurementManagerTest::Phase::tick_fetch_wait);
+  t.a.respond(0, false);
+  t.steps(2);
+  CHECK_FALSE(t.manager.measureSome());
+  CHECK(t.manager.getManagerState() == ManagerState::Shutdown);
+}
+
+TEST_CASE_METHOD(MeasurementManagerTest, "Thermal-only schedules start the rate watchdog immediately") {
+  depthOnly();
+  group(0).type    = device::DeviceType::HTPA32;
+  group(0).sensors = { &c };
+  start();
+  REQUIRE(monitoring());
+  c.ready();
+  until(Phase::tick_fetch_wait);
+  simulateOverrun();
+  c.respond();
+  until(Phase::tick_sleep);
+  CHECK(group(0).cycle_totals.skipped == 1);
 }
 
 TEST_CASE("Direct startup logs once and the hard slot limit starts after calibration") {
@@ -389,13 +506,13 @@ TEST_CASE_METHOD(MeasurementManagerTest, "A valid early result survives wraparou
   b.ready();
   b.respond(0);
   nextTick();
-  CHECK_FALSE(pipelined());
+  CHECK(pipelined());
   CHECK(a.publications == 0);
   CHECK(b.publications == 0);
   CHECK(group(0).consecutive_failures == 1);
   until(Phase::tick_fetch_wait);
   a.respond(0);
-  nextTick();
+  until(Phase::tick_sleep);
   CHECK(b.requests == 1);
   CHECK(b.publications == 1);
   CHECK(a.publications == 1);
@@ -446,13 +563,14 @@ TEST_CASE("Escalation drains other interfaces and verifies the recovery transfer
   using Phase = MeasurementManagerTest::Phase;
   t.depthOnly();
   t.group(0).sensors = { &t.a, &t.e };
-  t.start();
+  t.start(true);
   t.a.ready();
   t.e.ready();
+  t.nextTick();
   t.until(Phase::tick_fetch_wait);
   t.expire();
   t.steps(4);
-  CHECK(t.a.acquisitions == 1);
+  CHECK(t.a.acquisitions == 2);
   t.e.respond();
   t.until(Phase::error_meas_retry);
   CHECK(t.manager.getManagerState() == ManagerState::Error);
@@ -461,12 +579,13 @@ TEST_CASE("Escalation drains other interfaces and verifies the recovery transfer
   t.a.ready();
   t.e.ready();
   t.until(Phase::tick_fetch_wait);
-  t.a.respond(1);
-  t.e.respond(1);
+  t.a.respond(2);
+  t.e.respond(2);
   CHECK(t.manager.getManagerState() == ManagerState::Error);
   t.until(Phase::tick_sleep);
   CHECK(t.manager.getManagerState() == ManagerState::Running);
   CHECK(t.a.publications == 1);
+  CHECK(t.pipelined());
 }
 TEST_CASE_METHOD(MeasurementManagerTest, "Ready before a late fetch leaves the next result on the board") {
   depthOnly();
@@ -480,7 +599,7 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Ready before a late fetch leaves the n
   a.ready();
   until(Phase::tick_sleep);
   CHECK(b.requests == 0);
-  CHECK_FALSE(pipelined());
+  CHECK(pipelined());
   nextTick();
   until(Phase::tick_fetch_wait);
   a.respond(1);
@@ -527,10 +646,10 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Combined depth never pairs an incomple
   CHECK(frames == expected);
 }
 
-TEST_CASE_METHOD(MeasurementManagerTest, "Mixed depth rates publish combined frames only on common rounds") {
+TEST_CASE_METHOD(MeasurementManagerTest, "Mixed depth rates preserve common calibration rounds despite overruns") {
   Depth tmf(device::DeviceID{ device::DeviceType::TMF8829, 3 }, &other, com::ComEndpoint{}, device::DepthSensorConfig{ 45, 45, 8, 8 });
   group(0).sensors = { &a };
-  group(0).divisor = 2;
+  group(0).divisor = 3;
   group(1).type    = device::DeviceType::TMF8829;
   group(1).divisor = 1;
   group(1).sensors = { &tmf };
@@ -541,23 +660,28 @@ TEST_CASE_METHOD(MeasurementManagerTest, "Mixed depth rates publish combined fra
     frames.push_back(frame.at(0).header.frame_id);
   });
   start();
-  for (std::uint8_t round = 0; round < 5; ++round) {
-    if (round % 2 == 0) {
+  for (std::uint8_t round = 0; round < 13; ++round) {
+    REQUIRE_FALSE(monitoring());
+    simulateOverrun();
+    if (round % 3 == 0) {
       REQUIRE(a.lastRequest == round);
       a.ready();
     }
     REQUIRE(tmf.lastRequest == round);
     tmf.ready();
     until(Phase::tick_fetch_wait);
-    if (round % 2 == 0) {
+    if (round % 3 == 0) {
       a.respond(round);
     }
     tmf.respond(round);
     nextTick();
   }
-  CHECK(a.publications == 3);
-  CHECK(tmf.publications == 5);
-  CHECK(frames == std::vector<unsigned int>{ 0, 2, 4 });
+  REQUIRE(monitoring());
+  CHECK(group(0).cycle_outcomes.empty());
+  CHECK(group(1).cycle_outcomes.empty());
+  CHECK(a.publications == 5);
+  CHECK(tmf.publications == 13);
+  CHECK(frames == std::vector<unsigned int>{ 0, 3, 6, 9, 12 });
 }
 
 TEST_CASE_METHOD(MeasurementManagerTest, "A slower depth type transfers alongside its original peers on the next base tick") {

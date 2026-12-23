@@ -55,15 +55,18 @@ and a safety margin for buffer replacement. See
 
 Interfaces transfer in parallel, one sensor at a time per interface.
 The timeout limits individual waits and does not guarantee a frame rate.
-During the first five successful complete depth rounds, the manager publishes
-each result and starts the next tick immediately if the current tick overruns.
-These calibration ticks do not incur skipped slots for elapsed time.
-After calibration, the manager skips elapsed slots on overrun. A late but complete
-frame can still be delivered. Incomplete frames are dropped for the
-affected sensor group. The rate shortfall is the fraction of all recorded
+During depth calibration, the manager publishes successful measurements
+and starts the next tick immediately after an overrun without skipping slots.
+Only rounds in which all depth groups are due count toward calibration.
+If fewer than five of the first ten such rounds succeed, the manager logs
+a warning and keeps direct mode.
+The selected mode stays fixed until the next startup or full board reset.
+After calibration, the manager starts a fresh observation window and skips
+elapsed slots on overrun. A late but complete frame can still be delivered.
+Incomplete frames are dropped for the affected sensor group.
+The rate shortfall is the fraction of all recorded
 outcomes in the observation window that were skipped or failed. The hard
-limit still applies to failed frames during calibration and to skipped
-slots during later mode changes.
+limit still applies to failed frames during calibration.
 
 A warning reports the group's scheduled and achieved rates, skipped slots,
 failed frames, and most recent fetch duration. The warning clears when the

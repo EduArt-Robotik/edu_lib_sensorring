@@ -14,43 +14,41 @@ bool DepthPipeline::enabled() const noexcept {
 }
 
 bool DepthPipeline::calibrating() const noexcept {
-  return _rounds < startup_rounds;
+  return !hasRateEstimates() && _attempts < max_attempts;
 }
 
-double DepthPipeline::initialRateHz() const noexcept {
-  return startup_rounds / _startup_time.count();
+bool DepthPipeline::hasRateEstimates() const noexcept {
+  return _rounds == startup_rounds;
+}
+
+double DepthPipeline::directRateHz() const noexcept {
+  return startup_rounds / _startup_direct_time.count();
+}
+
+double DepthPipeline::pipelinedRateHz() const noexcept {
+  return startup_rounds / _startup_pipelined_time.count();
 }
 
 void DepthPipeline::observe(Duration acquisition, Duration transfer, Duration period, bool safe) {
+  if (!calibrating()) {
+    return;
+  }
+  ++_attempts;
   const auto serial_time = acquisition + transfer;
-  const bool pressure    = serial_time >= period * 0.95;
-  if (calibrating()) {
-    // Allow one unusually fast sample, but require a safe transfer
-    // window in every startup round.
-    _startup_time += serial_time;
-    _safe &= safe;
-    _samples += pressure;
-    if (++_rounds == startup_rounds) {
-      _enabled = _safe && _samples >= startup_rounds - 1;
-      _samples = 0;
-    }
-    return;
-  }
-  if (!safe) {
-    disable();
-    return;
-  }
-  const bool change = _enabled ? serial_time <= period * 0.80 : pressure;
-  _samples          = change ? _samples + 1 : 0;
-  if (_samples >= (_enabled ? 8u : 2u)) {
-    _enabled = !_enabled;
-    _samples = 0;
+  _startup_direct_time += serial_time;
+  _startup_pipelined_time += std::max(acquisition, transfer);
+  _safe &= safe;
+  _pressure_rounds += serial_time >= period * 0.95;
+  if (++_rounds == startup_rounds) {
+    // Allow one unusually fast round, but require a safe margin in every round.
+    _enabled = _safe && _pressure_rounds >= startup_rounds - 1;
   }
 }
 
-void DepthPipeline::disable() noexcept {
-  _enabled = false;
-  _samples = 0;
+void DepthPipeline::recordFailure() noexcept {
+  if (calibrating()) {
+    ++_attempts;
+  }
 }
 
 TransferPass SensorGroupSchedule::pass() const noexcept {

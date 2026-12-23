@@ -35,14 +35,14 @@ enum class TransferPass {
  * @class DepthPipeline
  * @brief Select a common acquisition mode for all depth sensor types.
  *
- * Only complete depth rounds contribute timing samples. An unsafe overlap
- * overrides the hysteresis and causes the pipeline to drain.
+ * Use five successful rounds within ten attempts. Otherwise keep direct mode.
  */
 class DepthPipeline {
 public:
   using Duration = std::chrono::duration<double>;
 
   static constexpr unsigned int startup_rounds = 5;
+  static constexpr unsigned int max_attempts   = 10;
 
   /**
    * @brief Check whether acquisition overlaps the previous transfer.
@@ -52,19 +52,32 @@ public:
 
   /**
    * @brief Check whether the initial timing observations are still in progress.
-   * @return @c true until all startup rounds have been observed.
+   * @return @c true while more startup samples are needed and attempts remain.
    */
   bool calibrating() const noexcept;
 
   /**
-   * @brief Estimate the direct measurement rate from the startup rounds.
-   * @pre Calibration has completed.
-   * @return Estimated depth rate in Hz.
+   * @brief Check whether the startup rate estimates are available.
+   * @return @c true if all five successful rounds were observed.
    */
-  double initialRateHz() const noexcept;
+  bool hasRateEstimates() const noexcept;
 
   /**
-   * @brief Update the pipeline decision after a complete depth round.
+   * @brief Estimate the direct measurement rate from the startup rounds.
+   * @pre All five startup samples have been collected.
+   * @return Estimated depth rate in Hz.
+   */
+  double directRateHz() const noexcept;
+
+  /**
+   * @brief Estimate the depth rate assuming acquisition and transfer fully overlap.
+   * @pre All five startup samples have been collected.
+   * @return Theoretical pipelined depth rate in Hz.
+   */
+  double pipelinedRateHz() const noexcept;
+
+  /**
+   * @brief Record a complete startup round. Further observations are ignored after calibration.
    * @param[in] acquisition Longest acquisition duration across depth groups.
    * @param[in] transfer    Elapsed time for the depth transfer pass.
    * @param[in] period      Scheduled base tick period.
@@ -73,16 +86,18 @@ public:
   void observe(Duration acquisition, Duration transfer, Duration period, bool safe = true);
 
   /**
-   * @brief Disable pipelining and reset the mode change counter.
+   * @brief Count a failed round in which all depth groups were due.
    */
-  void disable() noexcept;
+  void recordFailure() noexcept;
 
 private:
-  Duration _startup_time{};
-  bool _enabled         = false;
-  bool _safe            = true;
-  unsigned int _rounds  = 0;
-  unsigned int _samples = 0;
+  unsigned int _attempts = 0;
+  Duration _startup_direct_time{};
+  Duration _startup_pipelined_time{};
+  bool _enabled                 = false;
+  bool _safe                    = true;
+  unsigned int _rounds          = 0;
+  unsigned int _pressure_rounds = 0;
 };
 
 /**
