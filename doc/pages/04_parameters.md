@@ -15,7 +15,7 @@ device is auto-discovered or when an expected device does not specify its own
 parameters.
 
 `ManagerParams` is passed to the `MeasurementManager` constructor. Set
-parameters before constructing the corresponding object.
+the parameter values before constructing the corresponding object.
 
 For example, these LED defaults apply to discovered WS2812b devices and
 expected light devices without explicit parameters:
@@ -34,8 +34,44 @@ factory.setDefaultDeviceParams(light_params);
 
 | Field | Default | Description |
 |:------|:--------|:------------|
-| `timeout` | `1000 ms` | Timeout for individual sensor operations before the error handler is called. |
-| `repair_errors` | `true` | Enables automatic recovery from communication and timing errors. When `false`, the manager shuts down when an error is detected. |
+| `timeout` | `1000 ms` | Deadline for a measurement-ready wait or each individual sensor transfer. |
+| `repair_errors` | `true` | Attempt recovery after repeated measurement failures or an interface error. If disabled, the manager shuts down on escalation. |
+| `rate_shortfall_warning_fraction` | `0.1` | Warn when a sensor group’s delivered measurement rate falls more than this fraction below its scheduled rate over the observation window. The default allows a 10% shortfall. Set to `0` to shut down on the first missed slot or failed frame, even when `repair_errors` is enabled. Valid range is 0 through 1. |
+| `missed_cycle_warning_window` | `10000 ms` | Positive rolling observation window. Warnings require at least 20 slot outcomes in the window. Increase it for groups that run too slowly to reach 20 outcomes. In Python, set `missed_cycle_warning_window_ms` in milliseconds. |
+| `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or transfer failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
+
+The fastest group sets the base tick rate. Each group uses the smallest
+integer divisor that keeps its scheduled rate within the slowest member's
+configured maximum. For example, with a 14 Hz base, a group limited to 10 Hz
+runs every second tick at 7 Hz. Warnings use this scheduled rate as the target.
+
+The manager normally fetches depth measurements as soon as they are ready.
+When measured acquisition and transfer times approach the base period, it
+can overlap the next acquisition with the current transfers. For example,
+60 ms of acquisition and 30 ms of transfers fit a 5 Hz tick (200 ms).
+At 15 Hz (66.7 ms), overlap is required. The manager uses observed timing
+and a safety margin for buffer replacement. See
+[Choosing when to acquire depth](04_dev_doc.md#choosing-when-to-acquire-depth).
+
+Interfaces transfer in parallel, one sensor at a time per interface.
+The timeout limits individual waits and does not guarantee a frame rate.
+During depth calibration, the manager publishes successful measurements
+and starts the next tick immediately after an overrun without skipping slots.
+Only rounds in which all depth groups are due count toward calibration.
+If fewer than five of the first ten such rounds succeed, the manager logs
+a warning and keeps direct mode.
+The selected mode stays fixed until the next startup or full board reset.
+After calibration, the manager starts a fresh observation window and skips
+elapsed slots on overrun. A late but complete frame can still be delivered.
+Incomplete frames are dropped for the affected sensor group.
+The rate shortfall is the fraction of all recorded
+outcomes in the observation window that were skipped or failed. The hard
+limit still applies to failed frames during calibration.
+
+A warning reports the group's scheduled and achieved rates, skipped slots,
+failed frames, and most recent fetch duration. The warning clears when the
+missed fraction falls to 2% or half of the configured threshold, whichever is
+lower.
 
 ## Communication Interfaces
 
@@ -83,7 +119,7 @@ All device parameter structures inherit `device::DeviceParams`:
 |:------|:--------|:------------|
 | `id` | Undefined type, index `0` | Device identifier containing its type and instance index. |
 | `enable` | `true` | Whether the device is enabled when created. |
-| `max_rate_hz` | Device-specific | Maximum measurement rate the device can sustain (Hz, with tenths precision), used by the scheduler to calculate measurement-group divisors. |
+| `max_rate_hz` | Device-specific | Maximum measurement rate the device can sustain (Hz), used by the scheduler to calculate measurement-group divisors. |
 
 Category-level structures add the following fields:
 

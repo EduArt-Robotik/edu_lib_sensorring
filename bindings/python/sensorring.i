@@ -336,7 +336,9 @@ typedef ::int64_t int64_t;
 %include "sensorring/device/action/ActionDispatcher.hpp"
 %include "sensorring/device/Device.hpp"
 
-// These methods return move-only std::future<bool>, which the bindings do not wrap.
+// Python uses MeasurementManager. Keep the low-level futures and their results in C++.
+%ignore eduart::sensorring::device::Sensor::AcquisitionResult;
+%ignore eduart::sensorring::device::Sensor::TransferResult;
 %ignore eduart::sensorring::device::Sensor::measure;
 %ignore eduart::sensorring::device::Sensor::fetch;
 %ignore eduart::sensorring::device::Sensor::beginMeasurementWait;
@@ -444,6 +446,7 @@ DEFINE_DEVICE_CAST(Light)
     $result = PyLong_FromLongLong($1.count());
 }
 %rename(timeout_ms) eduart::sensorring::manager::ManagerParams::timeout;
+%rename(missed_cycle_warning_window_ms) eduart::sensorring::manager::ManagerParams::missed_cycle_warning_window;
 %include "sensorring/manager/ManagerParams.hpp"
 
 

@@ -45,7 +45,20 @@ add_executable(sensorring_unit_tests
     unit/test_TMF8829_Params.cpp
     unit/test_LightParams.cpp
     unit/test_SensorRingFactory.cpp
+    unit/test_MeasurementManager.cpp
 )
+
+# Unit tests also exercise internal classes hidden by the shared library.
+if(SENSORRING_BUILD_SHARED_LIBS)
+  target_sources(sensorring_unit_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/manager/MeasurementManagerImpl.cpp
+    ${PROJECT_SOURCE_DIR}/src/manager/SchedulerTypes.cpp
+    ${PROJECT_SOURCE_DIR}/src/factory/SensorRingFactoryImpl.cpp
+    ${PROJECT_SOURCE_DIR}/src/device/depth/tmf8829/TMF8829_Measurement.cpp
+    ${PROJECT_SOURCE_DIR}/src/device/thermal/htpa32/HTPA32_DeviceImpl.cpp
+    ${PROJECT_SOURCE_DIR}/src/utils/FileManager.cpp
+  )
+endif()
 
 target_include_directories(sensorring_unit_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src

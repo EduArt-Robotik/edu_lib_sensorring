@@ -34,7 +34,8 @@ struct SENSORRING_EXPORT Header {
   /// ID of the sensor that produced this measurement.
   device::DeviceID device_id;
 
-  /// Frame sequence counter.
+  /// Frame sequence counter. Managed depth sensors share the full host
+  /// acquisition sequence. The transport carries only its low byte.
   unsigned int frame_id = 0;
 
   /// Timestamp when the measurement was taken.

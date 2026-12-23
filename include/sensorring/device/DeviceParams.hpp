@@ -34,7 +34,7 @@ struct SENSORRING_EXPORT DeviceParams {
   /// Whether the device is enabled at creation.
   bool enable = true;
 
-  /// Maximum measurement rate this device can sustain (Hz, tenths precision).
+  /// Maximum measurement rate this device can sustain (Hz).
   /// Used by the scheduler to compute per-group divisors.
   double max_rate_hz = 15.0;
 };

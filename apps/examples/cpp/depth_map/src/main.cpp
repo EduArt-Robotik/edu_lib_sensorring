@@ -96,15 +96,16 @@ int main(int, char*[]) {
     SensorRingFactory factory;
 
     device::TMF8829_Params tmf_params;
+    tmf_params.max_rate_hz     = 20.0;
     tmf_params.resolution_mode = device::ResolutionMode::Res16x16;
     factory.setDefaultDeviceParams(tmf_params);
 
     factory.addInterface(can_interface);
     factory.expectBoard({});
-    factory.expectDevice(device::DepthSensorParams{});
+    factory.expectDevice(device::DeviceType::AnyDepth);
     factory.addInterface(usbtingo_interface);
     factory.expectBoard({});
-    factory.expectDevice(device::DepthSensorParams{});
+    factory.expectDevice(device::DeviceType::AnyDepth);
 
     // Create the MeasurementManager directly from the factory
     auto manager = std::make_unique<manager::MeasurementManager>(params, factory);

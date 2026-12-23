@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -42,15 +43,60 @@ public:
 
   ~Sensor() override;
 
-  // -- state / measurement synchronisation --
-  std::future<bool> measure(std::uint8_t sequence_number);
-  std::future<bool> fetch();
+  /**
+   * @struct AcquisitionResult
+   * @brief Outcome of a measurement request.
+   */
+  struct AcquisitionResult {
+    bool success;                                   ///< Whether the sensor reported a successful acquisition.
+    std::chrono::steady_clock::time_point ready_at; ///< Time the acquisition wait completed.
+  };
 
   /**
-   * @brief Begin an asynchronous wait for the next measurement trigger.
-   * @return Future that resolves to @c true when the measurement trigger fires, or @c false on shutdown.
+   * @struct TransferResult
+   * @brief Outcome of a measurement transfer.
    */
-  std::future<bool> beginMeasurementWait();
+  struct TransferResult {
+    bool success;  ///< Whether a valid measurement was decoded.
+    bool replaced; ///< Whether the next acquisition replaced the requested frame.
+  };
+
+  /**
+   * @brief Get the communication interface shared by sensors on the same bus.
+   * @return Non-owning pointer to the sensor's communication interface.
+   */
+  const com::ComInterface* getInterface() const noexcept;
+
+  /**
+   * @brief Request a measurement and record when the sensor reports completion.
+   * @param[in] sequence_number Sequence number sent with the measurement request.
+   * @return Future containing the acquisition status and completion time.
+   */
+  std::future<AcquisitionResult> measure(std::uint8_t sequence_number);
+
+  /**
+   * @brief Request transmission of a completed measurement.
+   *
+   * If the next acquisition replaces the requested frame during transfer,
+   * a successfully decoded replacement is retained for its own round.
+   *
+   * @param[in] expected Sequence number to check, or @c std::nullopt for an untagged transfer.
+   * @param[in] pending Sequence number of the next acquisition, if one is in progress.
+   * @return Future reporting whether the transfer succeeded and whether the frame was replaced.
+   */
+  std::future<TransferResult> fetch(std::optional<std::uint8_t> expected = std::nullopt, std::optional<std::uint8_t> pending = std::nullopt);
+
+  /// @brief Cancel the pending wait for a data-ready notification.
+  void cancelDataAvailableWait();
+
+  /// @brief Cancel the pending wait for a measurement transmission.
+  void cancelMeasurementWait();
+
+  /**
+   * @brief Wait for a measurement transfer without sending a request.
+   * @return Future containing the transfer status. Cancellation breaks the promise.
+   */
+  std::future<TransferResult> beginMeasurementWait();
 
   /**
    * @brief Satisfy the pending measurement-wait future.
@@ -59,10 +105,10 @@ public:
   void setMeasurementReady(bool success);
 
   /**
-   * @brief Begin an asynchronous wait for new data to become available.
-   * @return Future that resolves to @c true when data is available, or @c false on shutdown.
+   * @brief Wait for an acquisition to complete without sending a request.
+   * @return Future containing the acquisition status and completion time. Cancellation breaks the promise.
    */
-  std::future<bool> beginDataAvailableWait();
+  std::future<AcquisitionResult> beginDataAvailableWait();
 
   /**
    * @brief Satisfy the pending data-available-wait future.
@@ -83,12 +129,30 @@ protected:
   virtual void onResetSensorState() {}
   virtual void onClearDataFlag() {}
 
+  // Receive callbacks must hold _state_mutex when checking responses.
+  bool acceptsDataAvailableResponse(std::uint8_t sequence_number);
+  bool acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_number = std::nullopt);
+
   DeviceState _state;
   mutable std::mutex _state_mutex;
 
+private:
+  // Each operation has one outstanding wait. Cancelling or replacing it
+  // breaks the corresponding promise without affecting the other operation.
   std::mutex _promise_mutex;
-  std::optional<std::promise<bool> > _data_available_promise;
-  std::optional<std::promise<bool> > _measurement_promise;
+  std::optional<std::promise<AcquisitionResult> > _acquisition_promise;
+  std::optional<std::promise<TransferResult> > _transfer_promise;
+
+  // Managed transfers can receive the next acquisition if firmware has
+  // already replaced the requested frame. Keep the decoded result for that tick.
+  std::optional<std::uint8_t> _alternate_sequence;
+  bool _frame_replaced = false;
+  bool _data_ready     = false;
+
+  std::optional<std::uint8_t> _expected_ready_sequence;
+  std::optional<std::uint8_t> _expected_fetch_sequence;
+  std::chrono::steady_clock::time_point _fetch_requested_at{};
+  bool _reported_sequence_mismatch = false;
 };
 
 } // namespace device

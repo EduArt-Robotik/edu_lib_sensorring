@@ -66,7 +66,7 @@ public:
    * @param[in] callback Invoked with each new measurement.
    * @return RAII Subscription that auto-cancels on destruction.
    */
-  subscription::Subscription subscribe(std::function<void(const measurement::DepthMeasurement&)> callback) { return _depth_publisher.subscribe(std::move(callback)); }
+  subscription::Subscription subscribe(std::function<void(const measurement::DepthMeasurement&)> callback);
 
   /**
    * @brief Build a DepthMeasurement from internal state and publish to all subscribers.
@@ -74,6 +74,16 @@ public:
    * Called by the state machine after a successful measurement fetch.
    */
   virtual void publishMeasurement();
+
+  /**
+   * @brief Publish the latest validated depth measurement with its acquisition sequence.
+   *
+   * The manager supplies the full sequence because the transport carries only
+   * its low byte.
+   *
+   * @param[in] sequence Acquisition sequence shared by all depth sensors triggered together.
+   */
+  void publishFrame(unsigned int sequence);
 
 protected:
   /**

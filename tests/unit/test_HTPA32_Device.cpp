@@ -147,7 +147,9 @@ struct ThermalFixture {
     auto ready = sensor->beginMeasurementWait();
     HTPA32_DeviceTestAccess::receive(*sensor, data);
     REQUIRE(ready.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
-    REQUIRE(ready.get());
+    const auto result = ready.get();
+    REQUIRE(result.success);
+    CHECK_FALSE(result.replaced);
   }
 
   TemperatureImage setPixelIndexCalibration() {

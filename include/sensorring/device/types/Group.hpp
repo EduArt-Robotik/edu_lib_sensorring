@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -21,6 +22,10 @@
 namespace eduart {
 
 namespace sensorring {
+
+namespace measurement {
+struct DepthMeasurement;
+}
 
 namespace device {
 
@@ -128,8 +133,9 @@ public:
    *
    * The callback is invoked once per complete frame — i.e. only after every device in the
    * group has produced a new measurement. The callback receives a vector containing exactly
-   * one measurement per device (ordered by device index). The effective callback rate equals
-   * the rate of the slowest device in the group.
+   * one measurement per device (ordered by device index). For depth sensors, all
+   * measurements must share a frame ID. A new round discards any incomplete
+   * frame, so mixed-rate groups publish only on common acquisition rounds.
    *
    * Only available when T defines a MeasurementType alias (e.g. DepthSensor, ThermalSensor).
    *
@@ -142,8 +148,9 @@ public:
     struct FrameState {
       std::vector<typename U::MeasurementType> buffer;
       std::vector<bool> received;
-      std::size_t count    = 0;
-      std::size_t expected = 0;
+      unsigned int frame_id = 0;
+      std::size_t count     = 0;
+      std::size_t expected  = 0;
       std::function<void(const std::vector<typename U::MeasurementType>&)> callback;
     };
 
@@ -157,6 +164,13 @@ public:
     auto subs = std::make_shared<std::vector<subscription::Subscription> >();
     for (std::size_t i = 0; i < n; ++i) {
       subs->push_back(_devices[i]->subscribe([state, i](const typename U::MeasurementType& m) {
+        if constexpr (std::is_same_v<typename U::MeasurementType, measurement::DepthMeasurement>) {
+          if (state->count && state->frame_id != m.header.frame_id) {
+            std::fill(state->received.begin(), state->received.end(), false);
+            state->count = 0;
+          }
+          state->frame_id = m.header.frame_id;
+        }
         state->buffer[i] = m;
         if (!state->received[i]) {
           state->received[i] = true;

@@ -27,6 +27,7 @@ set(SENSORRING_MANAGER_SOURCES
   manager/ManagerState.cpp
   manager/MeasurementManager.cpp
   manager/MeasurementManagerImpl.cpp
+  manager/SchedulerTypes.cpp
 )
 
 set(SENSORRING_BOARD_SOURCES

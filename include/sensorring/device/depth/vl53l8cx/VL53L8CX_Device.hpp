@@ -54,6 +54,10 @@ protected:
   bool sendMeasurementTransmissionRequest() override;
 
 private:
+  friend class VL53L8CX_DeviceTestAccess;
+  struct InterfaceTag {};
+  VL53L8CX_Device(VL53L8CX_Params params, com::ComInterface* interface, unsigned int idx, InterfaceTag);
+
   /**
    * @brief Communication callback invoked by the bus interface.
    * @param[in] source Endpoint that delivered the data.

@@ -1,6 +1,6 @@
 # Sensor Ring Library
 
-> 💡 **The EduArt Sensor Ring library is the high level software interface of the EduArt sensor boards.**
+> 💡 **The EduArt Sensor Ring library is the high-level software interface for the EduArt sensor boards.**
 
 <div align="center">
 
@@ -26,7 +26,7 @@
 
 ## Quick Start Guide
 
-Choose your target platform or target framework for a quick Start guide:
+Choose a target platform or framework for a quick-start guide:
 
 <div align="center">
 
@@ -62,7 +62,7 @@ Choose your target platform or target framework for a quick Start guide:
   <tr>
     <td style="text-align:center">
       <img src="doc/images/bot_front.webp" height=300 onerror="this.onerror=null; this.src='bot_front.webp';"><br>
-      A Raspberry Pi based EduBot equipped 12 sensor boards.
+      A Raspberry Pi-based EduBot equipped with 12 sensor boards.
     </td>
     <td style="text-align:center">
       <img src="doc/images/map.webp" height=300 onerror="this.onerror=null; this.src='map.webp';"><br>
@@ -74,11 +74,11 @@ Choose your target platform or target framework for a quick Start guide:
 
 ## Hardware
 
-> ℹ️ Have a look at the [hardware guide](doc/pages/01_hardware.md) on how to set up and use the sensors with your computer.
+> ℹ️ See the [hardware guide](doc/pages/01_hardware.md) for instructions on setting up and using the sensors with your computer.
 
 ## Installation
 
-> ℹ️ Have a look at the [installation guide](doc/pages/02_installation.md) on how build the library on your platform.
+> ℹ️ See the [installation guide](doc/pages/02_installation.md) for instructions on building the library on your platform.
 
 ### Quick Start - Use the library in other CMake projects
 
@@ -130,7 +130,7 @@ add_library(sensorring::sensorring ALIAS sensorring)
 
 ## Software
 
-> ℹ️ Have a look at the [software guide](doc/pages/03_software.md) on how to use the library in your own projects.
+> ℹ️ See the [software guide](doc/pages/03_software.md) for instructions on using the library in your own projects.
 
 <div class="tabbed">
 

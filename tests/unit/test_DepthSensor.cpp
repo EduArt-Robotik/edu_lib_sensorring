@@ -2,9 +2,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cmath>
+#include <sensorring_transport/Protocol.hpp>
 
 #include "interface/ComInterface.hpp"
 #include "sensorring/device/depth/DepthSensor.hpp"
+#include "sensorring/device/depth/vl53l8cx/VL53L8CX_Device.hpp"
+#include "sensorring/logger/Logger.hpp"
 #include "sensorring/measurement/PointCloud.hpp"
 
 using eduart::sensorring::device::DepthSensor;
@@ -24,7 +27,7 @@ namespace {
 class NullComInterface : public eduart::sensorring::com::ComInterface {
 public:
   NullComInterface()
-      : ComInterface(eduart::sensorring::com::ComInterfaceID{}) {}
+      : ComInterface(eduart::sensorring::com::ComInterfaceID{ eduart::sensorring::com::InterfaceType::SocketCan, "test-can" }) {}
   bool send(eduart::sensorring::com::ComEndpoint, std::uint8_t, const std::vector<std::uint8_t>&) override { return true; }
   bool openInterface() override { return true; }
   bool closeInterface() override { return true; }
@@ -40,6 +43,51 @@ NullComInterface& getNullInterface() {
 }
 
 } // namespace
+
+namespace eduart::sensorring::device {
+
+class VL53L8CX_DeviceTestAccess {
+public:
+  static VL53L8CX_Device create(com::ComInterface* interface) { return VL53L8CX_Device(VL53L8CX_Params{}, interface, 0, VL53L8CX_Device::InterfaceTag{}); }
+  static void receive(VL53L8CX_Device& sensor, const std::vector<std::uint8_t>& payload) { sensor.comCallback({}, transport::protocol::vl53l8cx::MEASUREMENT_TRANSMISSION_RESPONSE, payload); }
+};
+
+} // namespace eduart::sensorring::device
+
+TEST_CASE("VL53L8CX validates the complete depth payload and its sequence", "[Sensor]") {
+  using namespace std::chrono_literals;
+  using eduart::sensorring::device::VL53L8CX_DeviceTestAccess;
+  auto sensor = VL53L8CX_DeviceTestAccess::create(&getNullInterface());
+  std::vector<std::uint8_t> payload(2 + 64 * 3, 0);
+
+  SECTION("All-zero replies fail even when zero is expected or pending") {
+    const auto expected = GENERATE(0, 37, 255);
+    auto result         = sensor.fetch(expected, static_cast<std::uint8_t>(expected + 1));
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    auto transfer = result.get();
+    CHECK_FALSE(transfer.success);
+    CHECK_FALSE(transfer.replaced);
+  }
+  SECTION("Sequence zero with point data remains valid") {
+    auto result = sensor.fetch(0);
+    payload[1]  = 1;
+    payload[3]  = 4;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    CHECK(result.get().success);
+  }
+  SECTION("An empty point cloud still requires a matching sequence") {
+    auto result = sensor.fetch(37);
+    payload[0]  = 36;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::timeout);
+    payload[0] = 37;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    CHECK(result.get().success);
+  }
+}
 
 class MockDepthSensor : public DepthSensor {
 public:
@@ -64,6 +112,20 @@ public:
   const std::vector<double>& lutX() const { return _lut_x; }
   const std::vector<double>& lutY() const { return _lut_y; }
   const std::vector<double>& lutZ() const { return _lut_z; }
+
+  void receiveReady(std::uint8_t sequence) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (acceptsDataAvailableResponse(sequence)) {
+      setDataAvailableReady(true);
+    }
+  }
+
+  void receiveFrame(std::uint8_t sequence) {
+    std::lock_guard<std::mutex> lock(_state_mutex);
+    if (acceptsMeasurementResponse(sequence)) {
+      setMeasurementReady(true);
+    }
+  }
 
   using DepthSensor::processRawMeasurement;
 
@@ -91,14 +153,110 @@ TEST_CASE("Sensor measure and fetch share common completion handling", "[Sensor]
   REQUIRE(sensor.measurement_requests == 1);
   REQUIRE(sensor.last_measurement_sequence == 37);
   REQUIRE(measurement.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+  const auto before = std::chrono::steady_clock::now();
   sensor.setDataAvailableReady(true);
-  REQUIRE(measurement.get());
+  const auto completed = measurement.get();
+  REQUIRE(completed.success);
+  CHECK(completed.ready_at >= before);
+  CHECK(completed.ready_at <= std::chrono::steady_clock::now());
 
   auto fetched = sensor.fetch();
   REQUIRE(sensor.transmission_requests == 1);
   REQUIRE(fetched.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
   sensor.setMeasurementReady(true);
-  REQUIRE(fetched.get());
+  const auto transfer = fetched.get();
+  REQUIRE(transfer.success);
+  CHECK_FALSE(transfer.replaced);
+}
+
+TEST_CASE("Passive sensor waits are independent and report failures", "[Sensor]") {
+  MockDepthSensor sensor;
+  auto abandoned   = sensor.beginDataAvailableWait();
+  auto transfer    = sensor.beginMeasurementWait();
+  auto acquisition = sensor.beginDataAvailableWait();
+  REQUIRE_THROWS_AS(abandoned.get(), std::future_error);
+  sensor.setDataAvailableReady(false);
+  sensor.setMeasurementReady(false);
+  CHECK_FALSE(acquisition.get().success);
+  const auto result = transfer.get();
+  CHECK_FALSE(result.success);
+  CHECK_FALSE(result.replaced);
+  CHECK(sensor.measurement_requests == 0);
+  CHECK(sensor.transmission_requests == 0);
+}
+
+TEST_CASE("A decoded successor is distinct from a frame already replaced before fetching", "[Sensor]") {
+  MockDepthSensor sensor;
+  auto acquisition = sensor.measure(0);
+  SECTION("Replacement before the request") {
+    sensor.receiveReady(0);
+    REQUIRE(acquisition.get().success);
+    auto transfer = sensor.fetch(255, 0);
+    REQUIRE(transfer.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const auto result = transfer.get();
+    CHECK_FALSE(result.success);
+    CHECK(result.replaced);
+    CHECK(sensor.transmission_requests == 0);
+  }
+  SECTION("Replacement in flight") {
+    auto transfer = sensor.fetch(255, 0);
+    sensor.receiveFrame(0);
+    REQUIRE(transfer.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+    const auto result = transfer.get();
+    CHECK(result.success);
+    CHECK(result.replaced);
+    CHECK(sensor.transmission_requests == 1);
+  }
+}
+
+TEST_CASE("An abandoned fetch cannot complete a later sequenced fetch", "[Sensor]") {
+  using namespace std::chrono_literals;
+  MockDepthSensor sensor;
+
+  auto abandoned   = sensor.fetch(37);
+  auto acquisition = sensor.measure(38);
+  sensor.cancelMeasurementWait();
+  REQUIRE_THROWS_AS(abandoned.get(), std::future_error);
+
+  sensor.receiveReady(37);
+  CHECK(acquisition.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveReady(38);
+  REQUIRE(acquisition.get().success);
+
+  auto current = sensor.fetch(38);
+  sensor.receiveFrame(37);
+  CHECK(current.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveFrame(38);
+  REQUIRE(current.get().success);
+}
+
+TEST_CASE("Rejected depth sequences identify the pending fetch without completing it", "[Sensor]") {
+  using namespace std::chrono_literals;
+  using namespace eduart::sensorring::logger;
+  MockDepthSensor sensor;
+  std::vector<std::pair<LogVerbosity, std::string> > logs;
+  auto subscription = Logger::getInstance()->subscribe([&](LogVerbosity level, const std::string& msg) {
+    logs.emplace_back(level, msg);
+  });
+  auto first        = sensor.fetch(255);
+  sensor.receiveFrame(0);
+  sensor.receiveFrame(1);
+  REQUIRE(logs.size() == 2);
+  CHECK(logs[0].first == LogVerbosity::Warning);
+  CHECK(logs[0].second.find("VL53L8CX sensor 0 (test-can)") != std::string::npos);
+  CHECK(logs[0].second.find("expected sequence 255, received 0, fetch elapsed ") != std::string::npos);
+  CHECK(logs[0].second.find(" ms.") != std::string::npos);
+  CHECK(logs[1].first == LogVerbosity::Debug);
+  CHECK(first.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveFrame(255);
+  REQUIRE(first.get().success);
+  auto second = sensor.fetch(0);
+  sensor.receiveFrame(255);
+  REQUIRE(logs.size() == 3);
+  CHECK(logs.back().first == LogVerbosity::Warning);
+  sensor.receiveFrame(0);
+  REQUIRE(second.get().success);
+  CHECK(logs.size() == 3);
 }
 
 TEST_CASE("DepthSensor point cloud operations", "[DepthSensor]") {

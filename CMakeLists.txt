@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.13)
 
+option(SENSORRING_FORMAT_ONLY "Configure only the formatting target" OFF)
+if(SENSORRING_FORMAT_ONLY)
+  project(sensorring_format LANGUAGES NONE)
+  include(cmake/Format.cmake)
+  return()
+endif()
+
 cmake_policy(SET CMP0078 NEW)
 cmake_policy(SET CMP0086 NEW)
 
@@ -12,8 +19,8 @@ endif()
 #########################################################
 # Project
 set(CMAKE_PROJECT_VERSION_MAJOR 4)
-set(CMAKE_PROJECT_VERSION_MINOR 0)
-set(CMAKE_PROJECT_VERSION_PATCH 4)
+set(CMAKE_PROJECT_VERSION_MINOR 1)
+set(CMAKE_PROJECT_VERSION_PATCH 0)
 set(CMAKE_PROJECT_VERSION "${CMAKE_PROJECT_VERSION_MAJOR}.${CMAKE_PROJECT_VERSION_MINOR}.${CMAKE_PROJECT_VERSION_PATCH}")
 
 project(sensorring

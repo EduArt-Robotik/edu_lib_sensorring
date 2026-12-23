@@ -127,49 +127,57 @@ void HTPA32_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint sour
 
   case MEASUREMENT_TRANSMISSION_RESPONSE: {
     // Complete thermal measurement data delivered by reassembly layer.
-    // Expected format: [VDD_h, VDD_l, PTAT_h, PTAT_l, <2560 bytes pixel data>]
-    if (!_has_ready_measurement) {
-      _vdd  = (uint16_t)(data[0] << 0 | data[1] << 8);
-      _ptat = (uint16_t)(data[2] << 0 | data[3] << 8);
+    // Voltage, temperature, offsets, then pixels.
+    constexpr auto header_size = 4;
+    constexpr auto offset_size = 512;
+    if (!_parent.acceptsMeasurementResponse() || _has_ready_measurement) {
+      break;
+    }
+    if (data.size() < header_size + offset_size + NUMBER_OF_PIXEL * sizeof(std::uint16_t)) {
+      _parent.setMeasurementReady(false);
+      break;
+    }
 
-      std::tie(_parent._latest_measurement, _parent._state) = processMeasurement(0, data.data() + 4, _eeprom, _vdd, _ptat, NUMBER_OF_PIXEL);
-      if (_parent._state == DeviceState::Ok) {
-        if (_calibration_active && _measurement_init_counter > 5) {
-          if (_calibration_count_current < _calibration_count_goal) {
-            _calibration_image += _parent._latest_measurement.temperatures;
-            _calibration_count_current++;
-          }
-          if (_calibration_count_current >= _calibration_count_goal) {
-            _calibration_image /= static_cast<double>(_calibration_count_current);
-            _calibration_average = _calibration_image.avg();
-            _calibration_active  = false;
-            _got_calibration     = true;
+    _vdd  = (uint16_t)(data[0] << 0 | data[1] << 8);
+    _ptat = (uint16_t)(data[2] << 0 | data[3] << 8);
 
-            logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Calibration finished for sensor " + std::to_string(_parent.getHwIdx()) + ". Average temperature: " + std::to_string(_calibration_average) + " deg C.");
-            if (_params.use_calibration_file) {
-              logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Saving calibration data to file for sensor " + std::to_string(_parent.getHwIdx()) + ".");
-              filemanager::ArrayHandler<double, NUMBER_OF_PIXEL>::saveArrayToFile(_params.calibration_dir, _calibration_filename, _calibration_image.data);
-            }
-          }
-        } else {
-          _measurement_init_counter++;
+    std::tie(_parent._latest_measurement, _parent._state) = processMeasurement(0, data.data() + header_size, _eeprom, _vdd, _ptat, NUMBER_OF_PIXEL);
+    if (_parent._state == DeviceState::Ok) {
+      if (_calibration_active && _measurement_init_counter > 5) {
+        if (_calibration_count_current < _calibration_count_goal) {
+          _calibration_image += _parent._latest_measurement.temperatures;
+          _calibration_count_current++;
         }
+        if (_calibration_count_current >= _calibration_count_goal) {
+          _calibration_image /= static_cast<double>(_calibration_count_current);
+          _calibration_average = _calibration_image.avg();
+          _calibration_active  = false;
+          _got_calibration     = true;
 
-        if (!_calibration_active && _got_calibration) {
-          _parent._latest_measurement.temperatures -= _calibration_image;
-          _parent._latest_measurement.temperatures += _calibration_average;
+          logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Calibration finished for sensor " + std::to_string(_parent.getHwIdx()) + ". Average temperature: " + std::to_string(_calibration_average) + " deg C.");
+          if (_params.use_calibration_file) {
+            logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Saving calibration data to file for sensor " + std::to_string(_parent.getHwIdx()) + ".");
+            filemanager::ArrayHandler<double, NUMBER_OF_PIXEL>::saveArrayToFile(_params.calibration_dir, _calibration_filename, _calibration_image.data);
+          }
         }
-
-        // EEPROM compensation and calibration use sensor order, not image order.
-        normalizeTemperatureImage(_parent._latest_measurement.temperatures);
-
-        _has_ready_measurement = true;
-        _parent.setMeasurementReady(true);
-
       } else {
-        _has_ready_measurement = false;
-        _parent.setMeasurementReady(false);
+        _measurement_init_counter++;
       }
+
+      if (!_calibration_active && _got_calibration) {
+        _parent._latest_measurement.temperatures -= _calibration_image;
+        _parent._latest_measurement.temperatures += _calibration_average;
+      }
+
+      // EEPROM compensation and calibration use sensor order, not image order.
+      normalizeTemperatureImage(_parent._latest_measurement.temperatures);
+
+      _has_ready_measurement = true;
+      _parent.setMeasurementReady(true);
+
+    } else {
+      _has_ready_measurement = false;
+      _parent.setMeasurementReady(false);
     }
     break;
   }

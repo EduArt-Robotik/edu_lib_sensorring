@@ -10,8 +10,10 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <future>
 #include <vector>
 
@@ -24,6 +26,80 @@ namespace sensorring {
 
 namespace manager {
 
+enum class TransferPass {
+  Depth,
+  Thermal
+};
+
+/**
+ * @class DepthPipeline
+ * @brief Select a common acquisition mode for all depth sensor types.
+ *
+ * Use five successful rounds within ten attempts. Otherwise keep direct mode.
+ */
+class DepthPipeline {
+public:
+  using Duration = std::chrono::duration<double>;
+
+  static constexpr unsigned int startup_rounds = 5;
+  static constexpr unsigned int max_attempts   = 10;
+
+  /**
+   * @brief Check whether acquisition overlaps the previous transfer.
+   * @return @c true if depth pipelining is enabled.
+   */
+  bool enabled() const noexcept;
+
+  /**
+   * @brief Check whether the initial timing observations are still in progress.
+   * @return @c true while more startup samples are needed and attempts remain.
+   */
+  bool calibrating() const noexcept;
+
+  /**
+   * @brief Check whether the startup rate estimates are available.
+   * @return @c true if all five successful rounds were observed.
+   */
+  bool hasRateEstimates() const noexcept;
+
+  /**
+   * @brief Estimate the direct measurement rate from the startup rounds.
+   * @pre All five startup samples have been collected.
+   * @return Estimated depth rate in Hz.
+   */
+  double directRateHz() const noexcept;
+
+  /**
+   * @brief Estimate the depth rate assuming acquisition and transfer fully overlap.
+   * @pre All five startup samples have been collected.
+   * @return Theoretical pipelined depth rate in Hz.
+   */
+  double pipelinedRateHz() const noexcept;
+
+  /**
+   * @brief Record a complete startup round. Further observations are ignored after calibration.
+   * @param[in] acquisition Longest acquisition duration across depth groups.
+   * @param[in] transfer    Elapsed time for the depth transfer pass.
+   * @param[in] period      Scheduled base tick period.
+   * @param[in] safe        Whether all groups met the transfer timing margin.
+   */
+  void observe(Duration acquisition, Duration transfer, Duration period, bool safe = true);
+
+  /**
+   * @brief Count a failed round in which all depth groups were due.
+   */
+  void recordFailure() noexcept;
+
+private:
+  unsigned int _attempts = 0;
+  Duration _startup_direct_time{};
+  Duration _startup_pipelined_time{};
+  bool _enabled                 = false;
+  bool _safe                    = true;
+  unsigned int _rounds          = 0;
+  unsigned int _pressure_rounds = 0;
+};
+
 /**
  * @struct SensorGroupSchedule
  * @brief Scheduling parameters for one group of sensors (same DeviceType).
@@ -32,8 +108,18 @@ namespace manager {
  * many base ticks pass between measurements.
  */
 struct SensorGroupSchedule {
+  SensorGroupSchedule()                                 = default;
+  SensorGroupSchedule(SensorGroupSchedule&&)            = default;
+  SensorGroupSchedule& operator=(SensorGroupSchedule&&) = default;
+
   /// Device type this group represents.
   device::DeviceType type = device::DeviceType::Undefined;
+
+  /**
+   * @brief Get the transfer pass for this sensor group.
+   * @return The depth or thermal pass selected by the device type.
+   */
+  TransferPass pass() const noexcept;
 
   /// Integer divisor: group fires every N-th base tick.
   unsigned int divisor = 1;
@@ -44,9 +130,32 @@ struct SensorGroupSchedule {
   /// Effective rate after divisor is applied: base_rate / divisor.
   double effective_rate_hz = 0.0;
 
-  std::uint8_t measurement_sequence = 0;
+  struct CycleOutcomes {
+    std::chrono::steady_clock::time_point time;
+    unsigned long completed = 0;
+    unsigned long skipped   = 0;
+    unsigned long failed    = 0;
+  };
+
+  std::deque<CycleOutcomes> cycle_outcomes;
+  CycleOutcomes cycle_totals{};
+  bool cycle_warning_active = false;
+  std::chrono::steady_clock::duration last_fetch_duration{};
+
+  bool fetch_failed    = false;
+  bool fetch_abandoned = false;
+  std::chrono::steady_clock::time_point requested_at{};
+  std::chrono::steady_clock::duration acquisition_duration{};
+  std::chrono::steady_clock::duration earliest_ready{};
+  std::chrono::steady_clock::duration last_request_offset{};
+  unsigned int consecutive_failures = 0;
+  /// Earliest time to request another operation after abandoning an untagged response.
+  std::chrono::steady_clock::time_point request_blocked_until{};
+
+  unsigned int pending_sequence = 0;
+  unsigned int fetch_sequence   = 0;
   std::vector<device::Sensor*> sensors;
-  std::vector<std::future<bool> > measurement_futures;
+  std::vector<std::shared_future<device::Sensor::AcquisitionResult> > measurement_futures;
 
   /// A measurement has been requested and data is expected (waiting for completion).
   bool has_pending_request = false;
@@ -59,42 +168,13 @@ struct SensorGroupSchedule {
  * @brief Compute the base tick rate using the fastest sensor group as reference.
  *
  * The fastest group's max_rate_hz becomes the base tick rate.
- * All other groups get integer divisors rounded from base / target.
+ * Choose the smallest integer divisor that respects each group's maximum.
  *
  * @param[in,out] groups  Groups with max_rate_hz filled in. Divisor and effective_rate_hz are computed.
- * @return Base tick rate in Hz (tenths precision).
+ * @return Base tick rate in Hz, or zero when no positive rate is configured.
+ * @throws std::invalid_argument If the required divisor cannot be represented.
  */
-inline double computeScheduleFastest(std::vector<SensorGroupSchedule>& groups) {
-  if (groups.empty()) {
-    return 0.0;
-  }
-
-  // Find the fastest max_rate — this becomes the base tick rate.
-  double base_rate = 0.0;
-  for (auto& g : groups) {
-    base_rate = std::max(base_rate, g.max_rate_hz);
-  }
-
-  if (base_rate <= 0.0) {
-    return 0.0;
-  }
-
-  // Round base_rate to tenths.
-  base_rate = std::round(base_rate * 10.0) / 10.0;
-
-  // Compute integer divisors.
-  for (auto& g : groups) {
-    if (g.max_rate_hz <= 0.0) {
-      g.divisor = 1;
-    } else {
-      double raw_divisor = base_rate / g.max_rate_hz;
-      g.divisor          = std::max(1u, static_cast<unsigned int>(std::round(raw_divisor)));
-    }
-    g.effective_rate_hz = base_rate / static_cast<double>(g.divisor);
-  }
-
-  return base_rate;
-}
+double computeScheduleFastest(std::vector<SensorGroupSchedule>& groups);
 
 /**
  * @brief Compute the base tick rate by finding the best common multiple.

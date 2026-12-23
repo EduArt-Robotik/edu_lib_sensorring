@@ -87,14 +87,15 @@ def main():
 
     tmf_params = sensorring.TMF8829_Params()
     tmf_params.resolution_mode = sensorring.ResolutionMode_Res16x16
+    tmf_params.max_rate_hz = 20.0
     factory.setDefaultDeviceParams(tmf_params)
 
     factory.addInterface(can_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.DepthSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyDepth)
     factory.addInterface(usbtingo_interface)
     factory.expectBoard(sensorring.SensorBoardParams())
-    factory.expectDevice(sensorring.DepthSensorParams())
+    factory.expectDevice(sensorring.DeviceType_AnyDepth)
 
     # Create the MeasurementManager directly from the factory
     manager = sensorring.MeasurementManager(params, factory)
