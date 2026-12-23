@@ -26,6 +26,65 @@ namespace sensorring {
 
 namespace manager {
 
+enum class TransferPass {
+  Depth,
+  Thermal
+};
+
+/**
+ * @class DepthPipeline
+ * @brief Select a common acquisition mode for all depth sensor types.
+ *
+ * Only complete depth rounds contribute timing samples. An unsafe overlap
+ * overrides the hysteresis and causes the pipeline to drain.
+ */
+class DepthPipeline {
+public:
+  using Duration = std::chrono::duration<double>;
+
+  static constexpr unsigned int startup_rounds = 5;
+
+  /**
+   * @brief Check whether acquisition overlaps the previous transfer.
+   * @return @c true if depth pipelining is enabled.
+   */
+  bool enabled() const noexcept;
+
+  /**
+   * @brief Check whether the initial timing observations are still in progress.
+   * @return @c true until all startup rounds have been observed.
+   */
+  bool calibrating() const noexcept;
+
+  /**
+   * @brief Estimate the direct measurement rate from the startup rounds.
+   * @pre Calibration has completed.
+   * @return Estimated depth rate in Hz.
+   */
+  double initialRateHz() const noexcept;
+
+  /**
+   * @brief Update the pipeline decision after a complete depth round.
+   * @param[in] acquisition Longest acquisition duration across depth groups.
+   * @param[in] transfer    Elapsed time for the depth transfer pass.
+   * @param[in] period      Scheduled base tick period.
+   * @param[in] safe        Whether all groups met the transfer timing margin.
+   */
+  void observe(Duration acquisition, Duration transfer, Duration period, bool safe = true);
+
+  /**
+   * @brief Disable pipelining and reset the mode change counter.
+   */
+  void disable() noexcept;
+
+private:
+  Duration _startup_time{};
+  bool _enabled         = false;
+  bool _safe            = true;
+  unsigned int _rounds  = 0;
+  unsigned int _samples = 0;
+};
+
 /**
  * @struct SensorGroupSchedule
  * @brief Scheduling parameters for one group of sensors (same DeviceType).
@@ -40,6 +99,12 @@ struct SensorGroupSchedule {
 
   /// Device type this group represents.
   device::DeviceType type = device::DeviceType::Undefined;
+
+  /**
+   * @brief Get the transfer pass for this sensor group.
+   * @return The depth or thermal pass selected by the device type.
+   */
+  TransferPass pass() const noexcept;
 
   /// Integer divisor: group fires every N-th base tick.
   unsigned int divisor = 1;
@@ -62,16 +127,20 @@ struct SensorGroupSchedule {
   bool cycle_warning_active = false;
   std::chrono::steady_clock::duration last_fetch_duration{};
 
+  bool fetch_failed    = false;
+  bool fetch_abandoned = false;
+  std::chrono::steady_clock::time_point requested_at{};
+  std::chrono::steady_clock::duration acquisition_duration{};
+  std::chrono::steady_clock::duration earliest_ready{};
+  std::chrono::steady_clock::duration last_request_offset{};
   unsigned int consecutive_failures = 0;
   /// Earliest time to request another operation after abandoning an untagged response.
   std::chrono::steady_clock::time_point request_blocked_until{};
 
-  std::uint8_t measurement_sequence = 0;
-  std::uint8_t pending_sequence     = 0;
-  std::uint8_t fetch_sequence       = 0;
+  unsigned int pending_sequence = 0;
+  unsigned int fetch_sequence   = 0;
   std::vector<device::Sensor*> sensors;
-  std::vector<std::future<bool> > measurement_futures;
-  std::vector<std::future<bool> > fetch_futures;
+  std::vector<std::shared_future<device::Sensor::AcquisitionResult> > measurement_futures;
 
   /// A measurement has been requested and data is expected (waiting for completion).
   bool has_pending_request = false;

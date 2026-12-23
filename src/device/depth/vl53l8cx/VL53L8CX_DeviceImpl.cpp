@@ -46,7 +46,7 @@ void VL53L8CX_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint so
     const bool legacy_empty_frame = data.size() == payload_size && data[0] == 0 && data[1] == 0 && std::all_of(data.begin() + 2, data.end(), [](auto byte) {
                                       return byte == 0;
                                     });
-    if ((!data.empty() && _parent.acceptsMeasurementResponse(data[0])) || (legacy_empty_frame && _parent.acceptsUntaggedMeasurementResponse())) {
+    if (legacy_empty_frame ? _parent.acceptsUntaggedMeasurementResponse() : (!data.empty() && _parent.acceptsMeasurementResponse(data[0]))) {
       if (data.size() >= payload_size) {
         _parent._latest_measurement = processMeasurement(data);
         _parent.setMeasurementReady(_parent._latest_measurement.header.state == DeviceState::Ok);

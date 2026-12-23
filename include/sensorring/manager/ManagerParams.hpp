@@ -24,7 +24,7 @@ namespace manager {
  * measurement state machine. One measurement manager manages exactly one sensor ring.
  */
 struct ManagerParams {
-  /// @brief Timeout for a measurement-ready wait or a fetch batch.
+  /// @brief Timeout for a measurement-ready wait or each individual sensor transfer.
   std::chrono::milliseconds timeout = std::chrono::milliseconds(1000);
 
   /// @brief If set to true, attempt recovery after an error escalates.
@@ -38,7 +38,7 @@ struct ManagerParams {
   /// @brief Rolling observation window for the missed-cycle warning.
   std::chrono::milliseconds missed_cycle_warning_window = std::chrono::seconds(10);
 
-  /// @brief Number of consecutive failed frames in a sensor group before escalation.
+  /// @brief Number of consecutive acquisition or transfer failures in a sensor group before escalation.
   unsigned int consecutive_frame_failures_before_recovery = 3;
 };
 

@@ -2,6 +2,7 @@
 
 #include <iomanip>
 #include <sstream>
+#include <unordered_map>
 
 #include "interface/ComInterface.hpp"
 #include "sensorring/SensorBus.hpp"
@@ -25,14 +26,26 @@ struct FrameStatus {
   bool failed  = false;
 };
 
-FrameStatus pollFrame(std::vector<std::future<bool> >& futures) {
+FrameStatus pollFrame(SensorGroupSchedule& group) {
+  // Re-read completed shared futures on each poll. Keep these timings
+  // intact while the next acquisition overlaps this round's transfers.
+  group.acquisition_duration = {};
+  group.earliest_ready       = std::chrono::steady_clock::duration::max();
   FrameStatus status;
-  for (auto& future : futures) {
+  for (auto& future : group.measurement_futures) {
     if (!future.valid()) {
       continue;
     }
     if (future.wait_for(0s) == std::future_status::ready) {
-      status.failed |= !future.get();
+      try {
+        const auto result = future.get();
+        status.failed |= !result.success;
+        const auto elapsed         = result.ready_at - group.requested_at;
+        group.acquisition_duration = std::max(group.acquisition_duration, elapsed);
+        group.earliest_ready       = std::min(group.earliest_ready, elapsed);
+      } catch (const std::future_error&) {
+        status.failed = true;
+      }
     } else {
       status.pending = true;
     }
@@ -42,11 +55,10 @@ FrameStatus pollFrame(std::vector<std::future<bool> >& futures) {
 
 } // namespace
 
-MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique_ptr<SensorRing> sensor_ring)
+MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params)
     : _params(params)
     , _manager_state(ManagerState::Uninitialized)
     , _phase(Phase::init)
-    , _sensor_ring(std::move(sensor_ring))
     , _base_rate_hz(0.0)
     , _tick_period(0.0)
     , _next_tick_time(std::chrono::steady_clock::now())
@@ -56,6 +68,11 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
     , _error_attempts(0)
     , _repair_success(false)
     , _action_queue(std::make_unique<ActionQueue>()) {
+}
+
+MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique_ptr<SensorRing> sensor_ring)
+    : MeasurementManagerImpl(params) {
+  _sensor_ring = std::move(sensor_ring);
 
   if (!_sensor_ring) {
     logger::Logger::getInstance()->log(logger::LogVerbosity::Exception, "MeasurementManager got passed an invalid SensorRing.");
@@ -103,6 +120,7 @@ MeasurementManagerImpl::MeasurementManagerImpl(ManagerParams params, std::unique
   }
 
   buildSchedule();
+  buildFetchOrder();
 
   _manager_state = ManagerState::Initialized;
 }
@@ -316,6 +334,8 @@ std::chrono::steady_clock::duration MeasurementManagerImpl::computeWorkerIdleWai
     return clampTimerWait(_next_tick_time);
 
   case Phase::tick_wait_pending:
+  case Phase::tick_wait_depth:
+  case Phase::tick_wait_thermal:
   case Phase::tick_fetch_wait:
   case Phase::error_meas_wait:
   case Phase::error_meas_retry:
@@ -417,8 +437,7 @@ bool MeasurementManagerImpl::runPhase() {
       _phase = Phase::error_meas_retry;
     } else {
       notifyState(ManagerState::Running);
-      _phase_deadline = _next_tick_time + _params.timeout;
-      _phase          = Phase::tick_wait_pending;
+      _phase = Phase::tick_wait_pending;
     }
     return true;
   }
@@ -428,91 +447,43 @@ bool MeasurementManagerImpl::runPhase() {
     ============================================= */
 
   case Phase::tick_wait_pending: {
-    if (!pollAcquisitions(false)) {
+    if (!pollAcquisitions(TransferPass::Depth)) {
       return _phase != Phase::tick_wait_pending || _hard_limit_exceeded;
     }
     _phase = Phase::tick_request;
     return true;
   }
 
+  case Phase::tick_fetch_next:
+    launchNextFetches();
+    return true;
+
+  case Phase::tick_fetch_wait:
+    return pollActiveFetches();
+
   case Phase::tick_request: {
-    // Acquire the next frame while fetching the previous one.
-    requestMeasurements();
-    if (!_hard_limit_exceeded) {
-      startFetches();
+    // When leaving pipeline mode, drain the outstanding round before
+    // accepting fresh depth triggers. Thermal stays on its own cadence.
+    const bool drain = !_pipeline.enabled() && std::any_of(_schedule.begin(), _schedule.end(), [](const auto& group) {
+      return group.has_fetch_ready;
+    });
+    requestMeasurements(drain);
+    if (_pipeline.enabled() || drain) {
+      startFetches(TransferPass::Depth);
+    } else {
+      _phase = Phase::tick_wait_depth;
     }
     return true;
   }
 
-  case Phase::tick_fetch_wait: {
-    const auto now              = std::chrono::steady_clock::now();
-    const bool deadline_expired = now >= _phase_deadline;
-    bool waiting                = false;
-    for (auto& group : _schedule) {
-      if (group.fetch_futures.empty()) {
-        continue;
-      }
-
-      const auto status = pollFrame(group.fetch_futures);
-      if (status.pending && !status.failed && !deadline_expired) {
-        waiting = true;
-        continue;
-      }
-
-      if (status.pending) {
-        for (auto* sensor : group.sensors) {
-          sensor->cancelMeasurementWait();
-        }
-      }
-
-      group.last_fetch_duration = now - _fetch_started;
-      group.fetch_futures.clear();
-      group.has_fetch_ready = false;
-      if (status.failed || status.pending) {
-        handleFrameFailure(group, status.failed ? "fetch" : "fetch timeout", status.pending);
-        if (_phase != Phase::tick_fetch_wait || _hard_limit_exceeded) {
-          return true;
-        }
-        continue;
-      }
-
-      // Keep the failure count until the group completes a normal pipelined fetch.
-      if (!_recovery_fetch) {
-        group.consecutive_failures = 0;
-      }
-      recordCycleOutcomes(group, { now, 1, 0, 0 });
-      for (auto* sensor : group.sensors) {
-        if (_fetching_thermal) {
-          static_cast<device::ThermalSensor*>(sensor)->publishMeasurement();
-        } else {
-          static_cast<device::DepthSensor*>(sensor)->publishMeasurement();
-        }
-      }
+  case Phase::tick_wait_depth:
+  case Phase::tick_wait_thermal: {
+    const auto phase = _phase;
+    const auto pass  = phase == Phase::tick_wait_thermal ? TransferPass::Thermal : TransferPass::Depth;
+    if (!pollAcquisitions(pass)) {
+      return _phase != phase || _hard_limit_exceeded;
     }
-
-    if (waiting) {
-      return false;
-    }
-    if (!_fetching_thermal) {
-      _fetching_thermal = true;
-      launchFetchBatch();
-      if (_phase == Phase::tick_fetch_wait) {
-        return true;
-      }
-    }
-
-    if (_recovery_fetch) {
-      _recovery_fetch = false;
-      logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Measurement restart succeeded after " + std::to_string(_measurement_recovery_attempts) + " attempt(s). Recovery frames fetched successfully.");
-      notifyState(ManagerState::Running);
-    }
-    if (std::none_of(_schedule.begin(), _schedule.end(), [](const auto& group) {
-          return group.consecutive_failures != 0;
-        })) {
-      _measurement_recovery_attempts = 0;
-      _board_reset_attempted         = false;
-    }
-    _phase = Phase::tick_actions;
+    startFetches(pass);
     return true;
   }
 
@@ -530,9 +501,7 @@ bool MeasurementManagerImpl::runPhase() {
       return false;
     }
 
-    // Set the data-wait deadline for the upcoming tick_wait_pending phase.
-    _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-    _phase          = Phase::tick_wait_pending;
+    _phase = Phase::tick_wait_pending;
     return true;
   }
 
@@ -580,19 +549,18 @@ bool MeasurementManagerImpl::runPhase() {
     requestMeasurements();
     ++_measurement_recovery_attempts;
 
-    _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-    _phase          = Phase::error_meas_wait;
+    _phase = Phase::error_meas_wait;
     return true;
   }
 
   case Phase::error_meas_wait: {
-    if (!pollAcquisitions(true)) {
+    if (!pollAcquisitions(TransferPass::Depth)) {
       return _phase != Phase::error_meas_wait;
     }
 
     _next_tick_time = std::chrono::steady_clock::now();
     _recovery_fetch = true;
-    startFetches();
+    startFetches(TransferPass::Depth);
     return true;
   }
 
@@ -625,8 +593,7 @@ bool MeasurementManagerImpl::runPhase() {
         return true;
       }
       notifyState(ManagerState::Running);
-      _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-      _phase          = Phase::tick_wait_pending;
+      _phase = Phase::tick_wait_pending;
       return true;
     }
 
@@ -677,8 +644,7 @@ bool MeasurementManagerImpl::runPhase() {
         return true;
       }
       notifyState(ManagerState::Running);
-      _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
-      _phase          = Phase::tick_wait_pending;
+      _phase = Phase::tick_wait_pending;
     } else {
       _phase = Phase::error_comm_repair;
     }
@@ -709,16 +675,19 @@ bool MeasurementManagerImpl::runPhase() {
 ==========================================================================================
 */
 
-bool MeasurementManagerImpl::pollAcquisitions(bool recovering) {
+bool MeasurementManagerImpl::pollAcquisitions(TransferPass pass) {
   const auto now = std::chrono::steady_clock::now();
   bool waiting   = false;
   for (auto& group : _schedule) {
-    if (!group.has_pending_request || !isGroupDue(group) || now < group.request_blocked_until) {
+    if (!group.has_pending_request || group.pass() != pass) {
       continue;
     }
-
-    const auto status = pollFrame(group.measurement_futures);
-    if (status.pending && !status.failed && now < _phase_deadline) {
+    if (now < group.request_blocked_until) {
+      waiting = true;
+      continue;
+    }
+    const auto status = pollFrame(group);
+    if (status.pending && !status.failed && now < group.requested_at + _params.timeout) {
       waiting = true;
       continue;
     }
@@ -729,54 +698,244 @@ bool MeasurementManagerImpl::pollAcquisitions(bool recovering) {
       for (auto* sensor : group.sensors) {
         sensor->cancelDataAvailableWait();
       }
-      handleFrameFailure(group, status.failed ? "acquisition" : "acquisition timeout", status.pending && group.type == device::DeviceType::HTPA32);
+      const auto phase = _phase;
+      handleFrameFailure(group, status.failed ? "acquisition" : "acquisition timeout", status.pending && pass == TransferPass::Thermal);
       if (_phase == Phase::error_meas_wait) {
         _phase = Phase::error_meas_retry;
       }
-      if (recovering || _phase != Phase::tick_wait_pending || _hard_limit_exceeded) {
+      if (_phase != phase || _hard_limit_exceeded) {
         return false;
       }
-    } else {
-      group.fetch_sequence  = group.pending_sequence;
-      group.has_fetch_ready = true;
+      continue;
     }
+
+    group.fetch_sequence  = group.pending_sequence;
+    group.has_fetch_ready = true;
   }
   return !waiting;
 }
 
-void MeasurementManagerImpl::startFetches() {
-  _fetching_thermal = false;
-  launchFetchBatch();
-  if (_phase != Phase::tick_fetch_wait) {
-    _fetching_thermal = true;
-    launchFetchBatch();
+void MeasurementManagerImpl::buildFetchOrder() {
+  // The schedule is fixed for the manager lifetime. Preserve group and ring
+  // order within each interface. Thermal uses a separate transfer pass.
+  _interfaces.clear();
+  std::unordered_map<const com::ComInterface*, std::size_t> indices;
+  for (auto& group : _schedule) {
+    for (auto* sensor : group.sensors) {
+      auto [it, inserted] = indices.emplace(sensor->getInterface(), _interfaces.size());
+      if (inserted) {
+        _interfaces.emplace_back();
+      }
+      _interfaces[it->second].order.push_back({ &group, sensor });
+    }
   }
 }
 
-void MeasurementManagerImpl::launchFetchBatch() {
+void MeasurementManagerImpl::startFetches(TransferPass pass) {
+  _pass          = pass;
   _fetch_started = std::chrono::steady_clock::now();
-  bool launched  = false;
+  for (auto& bus : _interfaces) {
+    bus.next = 0;
+  }
   for (auto& group : _schedule) {
-    if (!group.has_fetch_ready || (group.type == device::DeviceType::HTPA32) != _fetching_thermal) {
+    group.last_request_offset = {};
+    group.fetch_failed        = false;
+    group.fetch_abandoned     = false;
+  }
+  _phase = Phase::tick_fetch_next;
+}
+
+void MeasurementManagerImpl::launchNextFetches() {
+  bool pending = false;
+  for (auto& bus : _interfaces) {
+    while (!bus.active.valid() && bus.next < bus.order.size()) {
+      auto& target = bus.order[bus.next];
+      auto& group  = *target.group;
+      if (!group.has_fetch_ready || group.pass() != _pass) {
+        ++bus.next;
+        continue;
+      }
+
+      // Firmware may already have returned this result during the last
+      // round. Its decoded measurement is still held by the sensor.
+      const bool buffered = target.buffered_sequence == group.fetch_sequence;
+      target.buffered_sequence.reset();
+      if (buffered) {
+        ++bus.next;
+        continue;
+      }
+
+      const auto now            = std::chrono::steady_clock::now();
+      group.last_request_offset = now - (group.has_pending_request ? group.requested_at : _fetch_started);
+      bus.deadline              = now + _params.timeout;
+      try {
+        if (_pass == TransferPass::Thermal) {
+          bus.active = target.sensor->transfer();
+        } else if (group.has_pending_request) {
+          bus.active = target.sensor->transfer(static_cast<std::uint8_t>(group.fetch_sequence), static_cast<std::uint8_t>(group.pending_sequence));
+        } else {
+          bus.active = target.sensor->transfer(static_cast<std::uint8_t>(group.fetch_sequence));
+        }
+      } catch (const std::exception&) {
+        target.sensor->cancelMeasurementWait();
+        group.fetch_failed = group.fetch_abandoned = true;
+        ++bus.next;
+      }
+    }
+    pending |= bus.active.valid();
+  }
+  if (pending) {
+    _phase = Phase::tick_fetch_wait;
+  } else {
+    finishFetches();
+  }
+}
+
+bool MeasurementManagerImpl::pollActiveFetches() {
+  bool advanced = false;
+  for (auto& bus : _interfaces) {
+    if (!bus.active.valid()) {
       continue;
     }
-    for (auto* sensor : group.sensors) {
-      group.fetch_futures.emplace_back(_fetching_thermal ? sensor->fetch() : sensor->fetch(group.fetch_sequence));
+    auto& target     = bus.order[bus.next];
+    auto& group      = *target.group;
+    const bool ready = bus.active.wait_for(0s) == std::future_status::ready;
+    if (!ready && std::chrono::steady_clock::now() < bus.deadline) {
+      continue;
     }
-    launched = true;
+    try {
+      if (!ready) {
+        target.sensor->cancelMeasurementWait();
+        bus.active         = {};
+        group.fetch_failed = group.fetch_abandoned = true;
+      } else {
+        const auto result = bus.active.get();
+        if (result.replaced) {
+          // A confirmed overwrite requires immediate draining. Other
+          // individual failures don't change the timing policy.
+          if (_pipeline.enabled()) {
+            _pipeline.disable();
+            logPipelineMode("frame replaced");
+          }
+          if (result.success) {
+            target.buffered_sequence = group.pending_sequence;
+          }
+        }
+        group.fetch_failed |= !result.success || result.replaced;
+      }
+    } catch (const std::future_error&) {
+      group.fetch_failed = group.fetch_abandoned = true;
+    }
+    ++bus.next;
+    advanced = true;
   }
-
-  _phase          = launched ? Phase::tick_fetch_wait : Phase::tick_actions;
-  _phase_deadline = std::chrono::steady_clock::now() + _params.timeout;
+  if (advanced) {
+    _phase = Phase::tick_fetch_next;
+  }
+  return advanced;
 }
 
-void MeasurementManagerImpl::requestMeasurements() {
+void MeasurementManagerImpl::logPipelineMode(const std::string& reason) const {
+  const std::string mode = _pipeline.enabled() ? "enabled" : "disabled";
+  logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Depth pipelining " + mode + " - " + reason + ".");
+}
+
+void MeasurementManagerImpl::updatePipeline() {
+  _calibration_tick      = false;
+  const bool was_enabled = _pipeline.enabled();
+  bool safe              = true;
+  auto acquisition       = std::chrono::steady_clock::duration::zero();
+  bool complete          = true;
+  for (const auto& group : _schedule) {
+    if (group.sensors.empty() || group.type == device::DeviceType::HTPA32) {
+      continue;
+    }
+    if (!group.has_fetch_ready || group.fetch_failed) {
+      complete = false;
+      continue;
+    }
+    // Every sensor must be asked for N before its next result can replace
+    // it. Leave margin for polling jitter and CAN request delivery.
+    safe &= group.last_request_offset < group.earliest_ready * 0.9;
+    acquisition = std::max(acquisition, group.acquisition_duration);
+  }
+  if (complete && acquisition.count() > 0) {
+    _calibration_tick = _pipeline.calibrating();
+    _pipeline.observe(acquisition, std::chrono::steady_clock::now() - _fetch_started, _tick_period, safe);
+  } else if (!safe) {
+    _pipeline.disable();
+  }
+  if (_calibration_tick && !_pipeline.calibrating()) {
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Info, _pipeline.enabled() ? "Depth pipelining enabled" : "Depth pipelining disabled");
+    std::ostringstream summary;
+    summary << "Initial rate estimate " << std::fixed << std::setprecision(1) << _pipeline.initialRateHz() << " Hz, target " << 1.0 / _tick_period.count() << " Hz.";
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Info, summary.str());
+  } else if (was_enabled != _pipeline.enabled()) {
+    logPipelineMode(safe ? "observed depth timing" : "insufficient transfer margin");
+  }
+}
+
+void MeasurementManagerImpl::finishFetches() {
+  // All interfaces have drained. Publish depth before allowing any
+  // thermal transfer, and defer escalation until no fetch is active.
+  if (_pass == TransferPass::Depth && !_recovery_fetch) {
+    updatePipeline();
+  }
+  const auto now = std::chrono::steady_clock::now();
+  for (auto& group : _schedule) {
+    if (!group.has_fetch_ready || group.pass() != _pass) {
+      continue;
+    }
+    group.has_fetch_ready     = false;
+    group.last_fetch_duration = now - _fetch_started;
+    if (group.fetch_failed) {
+      const auto phase = _phase;
+      handleFrameFailure(group, group.fetch_abandoned ? "fetch timeout or broken wait" : "fetch", group.fetch_abandoned);
+      if (_phase != phase || _hard_limit_exceeded) {
+        return;
+      }
+      continue;
+    }
+    if (!_recovery_fetch) {
+      group.consecutive_failures = 0;
+    }
+    recordCycleOutcomes(group, { now, 1, 0, 0 });
+    for (auto* sensor : group.sensors) {
+      if (_pass == TransferPass::Thermal) {
+        static_cast<device::ThermalSensor*>(sensor)->publishMeasurement();
+      } else {
+        static_cast<device::DepthSensor*>(sensor)->publishFrame(group.fetch_sequence);
+      }
+    }
+  }
+  if (_pass == TransferPass::Depth) {
+    _phase = Phase::tick_wait_thermal;
+    return;
+  }
+  if (_recovery_fetch) {
+    _recovery_fetch = false;
+    logger::Logger::getInstance()->log(logger::LogVerbosity::Info, "Measurement restart succeeded after " + std::to_string(_measurement_recovery_attempts) + " attempt(s). Recovery frames fetched successfully.");
+    notifyState(ManagerState::Running);
+  }
+  if (std::none_of(_schedule.begin(), _schedule.end(), [](const auto& group) {
+        return group.consecutive_failures != 0;
+      })) {
+    _measurement_recovery_attempts = 0;
+    _board_reset_attempted         = false;
+  }
+  _phase = Phase::tick_actions;
+}
+
+void MeasurementManagerImpl::requestMeasurements(bool thermal_only) {
+  // All depth types triggered in this pass share one sequence, even if a
+  // slower type skipped the preceding round.
+  std::optional<unsigned int> depth_sequence;
   const auto now = std::chrono::steady_clock::now();
   for (auto& group : _schedule) {
     if (!isGroupDue(group) || group.sensors.empty()) {
       continue;
     }
-    if (now < group.request_blocked_until || group.has_pending_request) {
+    if ((thermal_only && group.type != device::DeviceType::HTPA32) || now < group.request_blocked_until || group.has_pending_request) {
       recordCycleOutcomes(group, { now, 0, 1, 0 });
       if (_hard_limit_exceeded) {
         return;
@@ -784,17 +943,41 @@ void MeasurementManagerImpl::requestMeasurements() {
       continue;
     }
 
-    group.pending_sequence    = group.measurement_sequence++;
-    group.has_pending_request = true;
-    for (auto* sensor : group.sensors) {
-      group.measurement_futures.emplace_back(sensor->measure(group.pending_sequence));
+    if (group.pass() == TransferPass::Depth) {
+      if (!depth_sequence) {
+        depth_sequence = _depth_sequence++;
+      }
+      requestGroup(group, *depth_sequence);
+    } else {
+      requestGroup(group, _thermal_sequence++);
     }
   }
 }
 
+void MeasurementManagerImpl::requestGroup(SensorGroupSchedule& group, unsigned int sequence) {
+  group.requested_at        = std::chrono::steady_clock::now();
+  group.pending_sequence    = sequence;
+  group.has_pending_request = true;
+  for (auto* sensor : group.sensors) {
+    group.measurement_futures.emplace_back(sensor->acquire(static_cast<std::uint8_t>(sequence)));
+  }
+}
+
 void MeasurementManagerImpl::clearPendingMeasurements() {
-  _recovery_fetch = false;
-  const auto now  = std::chrono::steady_clock::now();
+  for (auto& bus : _interfaces) {
+    bus.active = {};
+    for (auto& target : bus.order) {
+      target.buffered_sequence.reset();
+    }
+  }
+  const bool was_enabled = _pipeline.enabled();
+  _pipeline              = {};
+  if (was_enabled) {
+    logPipelineMode("restarting timing observations");
+  }
+  _calibration_tick = false;
+  _recovery_fetch   = false;
+  const auto now    = std::chrono::steady_clock::now();
   for (auto& group : _schedule) {
     if (!group.has_pending_request && !group.has_fetch_ready) {
       continue;
@@ -803,16 +986,16 @@ void MeasurementManagerImpl::clearPendingMeasurements() {
     // A retry can abandon operations from groups other than the one that failed.
     const auto abandoned = static_cast<unsigned long>(group.has_pending_request) + static_cast<unsigned long>(group.has_fetch_ready);
     recordCycleOutcomes(group, { now, 0, 0, abandoned });
-    if ((group.type == device::DeviceType::HTPA32 && group.has_pending_request) || (group.type != device::DeviceType::TMF8829 && !group.fetch_futures.empty())) {
+    if (group.type == device::DeviceType::HTPA32 && group.has_pending_request) {
       group.request_blocked_until = now + _params.timeout;
     }
     for (auto* sensor : group.sensors) {
       sensor->resetSensorState();
     }
     group.measurement_futures.clear();
-    group.fetch_futures.clear();
     group.has_pending_request = false;
     group.has_fetch_ready     = false;
+    group.fetch_failed        = false;
   }
 }
 
@@ -849,6 +1032,12 @@ void MeasurementManagerImpl::advanceTick() {
   ++_tick_count;
   _next_tick_time += period;
 
+  // Direct startup samples can take longer than a pipelined tick.
+  // Start the next tick immediately without charging a missed slot.
+  if (_calibration_tick && now > _next_tick_time) {
+    _next_tick_time = now;
+  }
+  _calibration_tick = false;
   if (now > _next_tick_time) {
     const auto late    = now - _next_tick_time;
     const auto skipped = static_cast<unsigned long>((late - Clock::duration{ 1 }) / period + 1);

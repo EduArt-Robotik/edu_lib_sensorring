@@ -16,6 +16,8 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -54,12 +56,9 @@ namespace manager {
  *   - Spin mode: the caller drives the loop by calling measureSome() at its
  *     own rate (e.g. from a ROS spin callback).
  *
- * The tick pipeline is split into five non-blocking sub-phases:
- *   1. tick_wait_pending  — poll device measurement-completion futures.
- *   2. tick_request       — trigger due devices and start fetching ready groups.
- *   3. tick_fetch_wait    — poll fetches by group, with ToF batches before thermal.
- *   4. tick_actions       — execute actuator actions and skip elapsed tick slots.
- *   5. tick_sleep         — poll tick boundary; advance when elapsed.
+ * Direct ticks request and wait for depth before fetching. Pipelined
+ * ticks wait for the previous depth round, trigger the next round and
+ * fetch the previous results. Thermal transfers follow depth publication.
  */
 class MeasurementManagerImpl {
 public:
@@ -83,6 +82,9 @@ public:
   SensorRing* getRing() const noexcept;
 
 private:
+  friend struct MeasurementManagerTest;
+  explicit MeasurementManagerImpl(ManagerParams params);
+
   enum class Phase {
     // Initialization sequence
     init,
@@ -94,9 +96,12 @@ private:
     pre_loop_init,
 
     // Tick-based measurement loop (each sub-phase returns immediately when waiting)
-    tick_wait_pending, ///< Poll device measurement-completion futures.
-    tick_request,      ///< Trigger due devices and start fetching ready groups.
-    tick_fetch_wait,   ///< Poll fetches by group, with ToF batches before thermal.
+    tick_wait_pending, ///< Promote any previous pipelined depth round.
+    tick_wait_depth,   ///< Wait for direct acquisitions.
+    tick_wait_thermal, ///< Wait for thermal after publishing depth.
+    tick_request,      ///< Trigger due acquisitions.
+    tick_fetch_next,   ///< Request one transfer per idle interface.
+    tick_fetch_wait,   ///< Poll active transfers independently.
     tick_actions,      ///< Execute actuator actions and skip elapsed tick slots.
     tick_sleep,        ///< Non-blocking wait until next tick boundary.
 
@@ -122,15 +127,33 @@ private:
   void runWorker() noexcept;
 
   // Tick sub-steps
-  bool pollAcquisitions(bool recovering);
-  void startFetches();
-  void launchFetchBatch();
-  void requestMeasurements();
+  bool pollAcquisitions(TransferPass pass);
+  struct FetchTarget {
+    SensorGroupSchedule* group;
+    device::Sensor* sensor;
+    std::optional<unsigned int> buffered_sequence{};
+  };
+  struct InterfaceFetch {
+    std::vector<FetchTarget> order;
+    std::size_t next = 0;
+    std::future<device::Sensor::TransferResult> active;
+    std::chrono::steady_clock::time_point deadline{};
+  };
+
+  void buildFetchOrder();
+  void startFetches(TransferPass pass);
+  void launchNextFetches();
+  bool pollActiveFetches();
+  void updatePipeline();
+  void logPipelineMode(const std::string& reason) const;
+  void finishFetches();
+  void requestMeasurements(bool thermal_only = false);
+  void requestGroup(SensorGroupSchedule& group, unsigned int sequence);
 
   void advanceTick();
   void recordCycleOutcomes(SensorGroupSchedule& group, SensorGroupSchedule::CycleOutcomes outcomes);
   void updateCycleWarning(SensorGroupSchedule& group, std::chrono::steady_clock::time_point now);
-  void handleFrameFailure(SensorGroupSchedule& group, const char* operation, bool timed_out);
+  void handleFrameFailure(SensorGroupSchedule& group, const char* operation, bool abandoned);
   void clearPendingMeasurements();
   void notifyState(ManagerState state);
 
@@ -147,12 +170,18 @@ private:
   std::chrono::duration<double> _tick_period;
   std::chrono::time_point<std::chrono::steady_clock> _next_tick_time;
   unsigned long _tick_count;
+  // Continue across retries and board resets, independently of tick scheduling.
+  unsigned int _depth_sequence   = 0;
+  unsigned int _thermal_sequence = 0;
   std::vector<SensorGroupSchedule> _schedule;
   std::atomic<bool> _is_running;
 
   std::chrono::steady_clock::time_point _cycle_monitor_started;
-  std::chrono::steady_clock::time_point _fetch_started;
-  bool _fetching_thermal                      = false;
+  std::vector<InterfaceFetch> _interfaces;
+  DepthPipeline _pipeline;
+  bool _calibration_tick = false;
+  TransferPass _pass     = TransferPass::Depth;
+  std::chrono::steady_clock::time_point _fetch_started{};
   bool _hard_limit_exceeded                   = false;
   bool _recovery_fetch                        = false;
   bool _board_reset_attempted                 = false;

@@ -5,6 +5,7 @@
 
 #include "interface/ComInterface.hpp"
 #include "sensorring/device/depth/DepthSensor.hpp"
+#include "sensorring/logger/Logger.hpp"
 #include "sensorring/measurement/PointCloud.hpp"
 
 using eduart::sensorring::device::DepthSensor;
@@ -24,7 +25,7 @@ namespace {
 class NullComInterface : public eduart::sensorring::com::ComInterface {
 public:
   NullComInterface()
-      : ComInterface(eduart::sensorring::com::ComInterfaceID{}) {}
+      : ComInterface(eduart::sensorring::com::ComInterfaceID{ eduart::sensorring::com::InterfaceType::SocketCan, "test-can" }) {}
   bool send(eduart::sensorring::com::ComEndpoint, std::uint8_t, const std::vector<std::uint8_t>&) override { return true; }
   bool openInterface() override { return true; }
   bool closeInterface() override { return true; }
@@ -134,6 +135,35 @@ TEST_CASE("An abandoned fetch cannot complete a later sequenced fetch", "[Sensor
   CHECK(current.wait_for(0s) == std::future_status::timeout);
   sensor.receiveFrame(38);
   REQUIRE(current.get());
+}
+
+TEST_CASE("Rejected depth sequences identify the pending fetch without completing it", "[Sensor]") {
+  using namespace std::chrono_literals;
+  using namespace eduart::sensorring::logger;
+  MockDepthSensor sensor;
+  std::vector<std::pair<LogVerbosity, std::string> > logs;
+  auto subscription = Logger::getInstance()->subscribe([&](LogVerbosity level, const std::string& msg) {
+    logs.emplace_back(level, msg);
+  });
+  auto first        = sensor.fetch(255);
+  sensor.receiveFrame(0);
+  sensor.receiveFrame(1);
+  REQUIRE(logs.size() == 2);
+  CHECK(logs[0].first == LogVerbosity::Warning);
+  CHECK(logs[0].second.find("VL53L8CX sensor 0 (test-can)") != std::string::npos);
+  CHECK(logs[0].second.find("expected sequence 255, received 0, fetch elapsed ") != std::string::npos);
+  CHECK(logs[0].second.find(" ms.") != std::string::npos);
+  CHECK(logs[1].first == LogVerbosity::Debug);
+  CHECK(first.wait_for(0s) == std::future_status::timeout);
+  sensor.receiveFrame(255);
+  REQUIRE(first.get());
+  auto second = sensor.fetch(0);
+  sensor.receiveFrame(255);
+  REQUIRE(logs.size() == 3);
+  CHECK(logs.back().first == LogVerbosity::Warning);
+  sensor.receiveFrame(0);
+  REQUIRE(second.get());
+  CHECK(logs.size() == 3);
 }
 
 TEST_CASE("DepthSensor point cloud operations", "[DepthSensor]") {

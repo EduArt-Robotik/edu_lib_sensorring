@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "sensorring/logger/Logger.hpp"
 #include "sensorring/math/Math.hpp"
@@ -131,9 +132,18 @@ const measurement::DepthMeasurement& DepthSensor::getLatestMeasurement() const {
   return _latest_measurement;
 }
 
+subscription::Subscription DepthSensor::subscribe(std::function<void(const measurement::DepthMeasurement&)> callback) {
+  return _depth_publisher.subscribe(std::move(callback));
+}
+
 void DepthSensor::publishMeasurement() {
   _latest_measurement.header.timestamp = std::chrono::system_clock::now();
   _depth_publisher.publish(_latest_measurement);
+}
+
+void DepthSensor::publishFrame(unsigned int sequence) {
+  _latest_measurement.header.frame_id = sequence;
+  publishMeasurement();
 }
 
 } // namespace device
