@@ -143,7 +143,6 @@ protected:
 
   // Receive callbacks must hold _state_mutex when checking responses.
   bool acceptsDataAvailableResponse(std::uint8_t sequence_number);
-  bool acceptsUntaggedMeasurementResponse();
   bool acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_number = std::nullopt);
 
   DeviceState _state;

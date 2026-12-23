@@ -1004,8 +1004,8 @@ void MeasurementManagerImpl::handleFrameFailure(SensorGroupSchedule& group, cons
   ++group.consecutive_failures;
   recordCycleOutcomes(group, { now, 0, 0, 1 });
 
-  if (abandoned && group.type != device::DeviceType::TMF8829) {
-    // HTPA32 and empty frames from older VL53L8CX firmware are untagged.
+  if (abandoned && group.type == device::DeviceType::HTPA32) {
+    // Thermal replies have no sequence number to distinguish a late response.
     group.request_blocked_until = now + _params.timeout;
   }
 

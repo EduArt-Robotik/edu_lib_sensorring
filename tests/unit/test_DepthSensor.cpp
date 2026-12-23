@@ -2,9 +2,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cmath>
+#include <sensorring_transport/Protocol.hpp>
 
 #include "interface/ComInterface.hpp"
 #include "sensorring/device/depth/DepthSensor.hpp"
+#include "sensorring/device/depth/vl53l8cx/VL53L8CX_Device.hpp"
 #include "sensorring/logger/Logger.hpp"
 #include "sensorring/measurement/PointCloud.hpp"
 
@@ -41,6 +43,51 @@ NullComInterface& getNullInterface() {
 }
 
 } // namespace
+
+namespace eduart::sensorring::device {
+
+class VL53L8CX_DeviceTestAccess {
+public:
+  static VL53L8CX_Device create(com::ComInterface* interface) { return VL53L8CX_Device(VL53L8CX_Params{}, interface, 0, VL53L8CX_Device::InterfaceTag{}); }
+  static void receive(VL53L8CX_Device& sensor, const std::vector<std::uint8_t>& payload) { sensor.comCallback({}, transport::protocol::vl53l8cx::MEASUREMENT_TRANSMISSION_RESPONSE, payload); }
+};
+
+} // namespace eduart::sensorring::device
+
+TEST_CASE("VL53L8CX validates the complete depth payload and its sequence", "[Sensor]") {
+  using namespace std::chrono_literals;
+  using eduart::sensorring::device::VL53L8CX_DeviceTestAccess;
+  auto sensor = VL53L8CX_DeviceTestAccess::create(&getNullInterface());
+  std::vector<std::uint8_t> payload(2 + 64 * 3, 0);
+
+  SECTION("All-zero replies fail even when zero is expected or pending") {
+    const auto expected = GENERATE(0, 37, 255);
+    auto result         = sensor.transfer(expected, static_cast<std::uint8_t>(expected + 1));
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    auto transfer = result.get();
+    CHECK_FALSE(transfer.success);
+    CHECK_FALSE(transfer.replaced);
+  }
+  SECTION("Sequence zero with point data remains valid") {
+    auto result = sensor.fetch(0);
+    payload[1]  = 1;
+    payload[3]  = 4;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    CHECK(result.get());
+  }
+  SECTION("An empty point cloud still requires a matching sequence") {
+    auto result = sensor.fetch(37);
+    payload[0]  = 36;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::timeout);
+    payload[0] = 37;
+    VL53L8CX_DeviceTestAccess::receive(sensor, payload);
+    REQUIRE(result.wait_for(0s) == std::future_status::ready);
+    CHECK(result.get());
+  }
+}
 
 class MockDepthSensor : public DepthSensor {
 public:

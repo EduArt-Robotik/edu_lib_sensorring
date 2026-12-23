@@ -42,18 +42,17 @@ void VL53L8CX_DeviceImpl::comCallback([[maybe_unused]] const com::ComEndpoint so
     // Complete measurement data delivered by reassembly layer.
     // Expected: [frame_id, nr of valid points, <192 bytes of point data>]
     constexpr auto payload_size = RESOLUTION * 3 + 2;
-    // Older firmware can send an all-zero payload for a frame with no valid points.
-    const bool legacy_empty_frame = data.size() == payload_size && data[0] == 0 && data[1] == 0 && std::all_of(data.begin() + 2, data.end(), [](auto byte) {
-                                      return byte == 0;
-                                    });
-    if (legacy_empty_frame ? _parent.acceptsUntaggedMeasurementResponse() : (!data.empty() && _parent.acceptsMeasurementResponse(data[0]))) {
-      if (data.size() >= payload_size) {
-        _parent._latest_measurement = processMeasurement(data);
-        _parent.setMeasurementReady(_parent._latest_measurement.header.state == DeviceState::Ok);
-      } else {
-        _parent.setMeasurementReady(false);
-      }
+    if (data.size() < payload_size || std::all_of(data.begin(), data.end(), [](auto byte) {
+          return byte == 0;
+        })) {
+      _parent.setMeasurementReady(false);
+      break;
     }
+    if (!_parent.acceptsMeasurementResponse(data[0])) {
+      break;
+    }
+    _parent._latest_measurement = processMeasurement(data);
+    _parent.setMeasurementReady(_parent._latest_measurement.header.state == DeviceState::Ok);
     break;
   }
 

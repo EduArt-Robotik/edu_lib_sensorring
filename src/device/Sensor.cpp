@@ -140,11 +140,6 @@ bool Sensor::acceptsDataAvailableResponse(std::uint8_t sequence_number) {
   return _data_available_promise.active() && (!_expected_ready_sequence || *_expected_ready_sequence == sequence_number);
 }
 
-bool Sensor::acceptsUntaggedMeasurementResponse() {
-  std::lock_guard<std::mutex> lock(_promise_mutex);
-  return _measurement_promise.active();
-}
-
 bool Sensor::acceptsMeasurementResponse(std::optional<std::uint8_t> sequence_number) {
   std::unique_lock<std::mutex> lock(_promise_mutex);
   if (!_measurement_promise.active()) {

@@ -428,7 +428,7 @@ TEST_CASE_METHOD(MeasurementManagerTest, "An isolated transfer failure drops one
   until(Phase::tick_sleep);
   CHECK(a.publications == 0);
   CHECK(group(0).consecutive_failures == 1);
-  group(0).request_blocked_until = {};
+  CHECK(group(0).request_blocked_until == std::chrono::steady_clock::time_point{});
   nextTick();
   a.ready();
   until(Phase::tick_fetch_wait);
@@ -455,7 +455,7 @@ TEST_CASE("Escalation drains other interfaces and verifies the recovery transfer
   t.e.respond();
   t.until(Phase::error_meas_retry);
   CHECK(t.manager.getManagerState() == ManagerState::Error);
-  t.group(0).request_blocked_until = {};
+  CHECK(t.group(0).request_blocked_until == std::chrono::steady_clock::time_point{});
   t.steps(1);
   t.a.ready();
   t.e.ready();

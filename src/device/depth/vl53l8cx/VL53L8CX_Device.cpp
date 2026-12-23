@@ -26,12 +26,14 @@ static constexpr DepthSensorConfig getVL53L8CXConfig() {
   return c;
 }
 
-// clang-format off
 VL53L8CX_Device::VL53L8CX_Device(VL53L8CX_Params params, com::ComInterfaceID interface, unsigned int idx)
-  : DepthSensor( DeviceID({ DeviceType::VL53L8CX, idx}), com::ComManager::getInstance()->getInterface(interface), com::ComEndpoint{ com::Direction::Output, static_cast<std::uint8_t>(idx + 1), devbyte::VL53L8CX }, getVL53L8CXConfig()),
-    _impl(std::make_unique<VL53L8CX_DeviceImpl>(*this, params, com::ComManager::getInstance()->getInterface(interface), idx)) {
+    : VL53L8CX_Device(params, com::ComManager::getInstance()->getInterface(interface), idx, InterfaceTag{}) {
 }
-// clang-format on
+
+VL53L8CX_Device::VL53L8CX_Device(VL53L8CX_Params params, com::ComInterface* interface, unsigned int idx, InterfaceTag)
+    : DepthSensor(DeviceID({ DeviceType::VL53L8CX, idx }), interface, com::ComEndpoint{ com::Direction::Output, static_cast<std::uint8_t>(idx + 1), devbyte::VL53L8CX }, getVL53L8CXConfig())
+    , _impl(std::make_unique<VL53L8CX_DeviceImpl>(*this, params, interface, idx)) {
+}
 
 VL53L8CX_Device::~VL53L8CX_Device() {
 }

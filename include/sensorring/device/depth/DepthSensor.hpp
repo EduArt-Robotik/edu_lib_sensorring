@@ -79,7 +79,7 @@ public:
    * @brief Publish the latest validated depth measurement with its acquisition sequence.
    *
    * The manager supplies the full sequence because the transport carries only
-   * its low byte and legacy empty frames carry no sequence number.
+   * its low byte.
    *
    * @param[in] sequence Acquisition sequence shared by all depth sensors triggered together.
    */
