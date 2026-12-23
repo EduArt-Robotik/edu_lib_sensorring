@@ -13,7 +13,10 @@ The following examples show how to use the Sensor Ring library in your own C++ p
 
 ### Measurement Rate Examples
 
-The first two examples are **functionally identical** — they all use the `SensorRingFactory` for auto-discovery and display the current ToF and thermal measurement rate on the command line. They differ only in the programming pattern used to receive measurements:
+The first two examples are **functionally identical**: both use `SensorRingFactory`
+for auto-discovery and display the current ToF and thermal measurement rates on
+the command line. They differ only in the programming pattern used to receive
+measurements:
 
 - [Using Lambdas](https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/cpp/minimal/src/using_lambdas.cpp) (**function-based**): Subscribes to device groups and state changes using lambda callbacks directly on the `MeasurementManager`
 - [Using Proxy Class](https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/cpp/minimal/src/using_proxy_class.cpp) (**object-oriented**): Wraps the subscription logic in a custom proxy class that binds its member functions as callbacks via `std::bind`
@@ -28,13 +31,13 @@ The first two examples are **functionally identical** — they all use the `Sens
 
 - [Expert Example](https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/cpp/expert/src/main.cpp): Demonstrates advanced features: hardware enumeration before building, the expert-user `MeasurementManager(params, unique_ptr<SensorRing>)` constructor, per-board poses, per-device subscriptions, custom spatial subgroups, state monitoring, manual loop control with `measureSome()`, and the light action queue
 
-> ⚠️ To use the `depth_map` or `thermal_map` C++ examples on Windows you might first need to enable UTF-8 support for your current terminal session with this command:<br/>
+> ⚠️ To use the `depth_map` or `thermal_map` C++ examples on Windows, you might need to enable UTF-8 support for your current terminal session with this command:<br/>
 `$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding`.
 
 ## 2. Python Examples <a href="https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/python"><img src="https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white" alt="Python"></a>
-> ℹ️ The library can be built with `-DSENSORRING_BUILD_PYTHON_BINDINGS=ON` option to generate python bindings.
+> ℹ️ The library can be built with the `-DSENSORRING_BUILD_PYTHON_BINDINGS=ON` option to generate Python bindings.
 
-> ⚠️ To use the `sensorring` python package you have to append the location of the package to your `PYTHONPATH` environment variable.
+> ⚠️ To use the `sensorring` Python package, append the package location to your `PYTHONPATH` environment variable.
 
 > ⚠️ It is strongly recommended to copy measurements to NumPy arrays before manipulating them in Python. This is shown in the `depth_map_matplotlib` example using `point_cloud.copyTo()`.
 
@@ -52,7 +55,7 @@ The first two examples are **functionally identical** — they all use the `Sens
     $env:PYTHONPATH = "${env:PYTHONPATH};C:\Program Files\EduArt Robotik GmbH\Sensor Ring\bindings\python3"
     $env:EDU_SENSORRING_DIR = "C:\Program Files\EduArt Robotik GmbH\Sensor Ring\"
     ```
-    Alternatively you can use the Windows `Edit the System Environment Variables` tool to add the python package location to the environment variable `PYTHONPATH`.
+    Alternatively, use the Windows **Edit the System Environment Variables** tool to add the Python package location to `PYTHONPATH`.
 
   </div>
 </div>
@@ -63,7 +66,10 @@ The following examples show how to use the Sensor Ring library in your own Pytho
 
 In Python, use `MeasurementManager` to drive measurement and data fetching. The low-level C++ methods `Sensor::measure()` and `Sensor::fetch()` return `std::future<bool>` and are not exposed in Python.
 
-The first two examples are **functionally identical** — they all use the `SensorRingFactory` for auto-discovery and display the current ToF and thermal measurement rate on the command line. They differ only in the programming pattern used to receive measurements:
+The first two examples are **functionally identical**: both use `SensorRingFactory`
+for auto-discovery and display the current ToF and thermal measurement rates on
+the command line. They differ only in the programming pattern used to receive
+measurements:
 
 - [Using Lambdas](https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/python/minimal/using_lambdas.py) (**function-based**): Subscribes to typed device sensors and state changes using Python callbacks directly on the `MeasurementManager`
 - [Using Proxy Class](https://github.com/EduArt-Robotik/edu_lib_sensorring/blob/master/apps/examples/python/minimal/using_proxy_class.py) (**object-oriented**): Wraps the subscription logic in a custom proxy class that binds its member methods as callbacks

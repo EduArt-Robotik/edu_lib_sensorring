@@ -7,10 +7,14 @@ integrate the EduArt Sensor Ring into existing projects.
  
 ## 1. ROS Wrapper <a href="https://github.com/EduArt-Robotik/edu_sensorring_ros1"><img src="https://img.shields.io/badge/ROS1-22314E?logo=ros&logoColor=white" alt="ROS"></a>
 
-The Ros1 wrapper publishes the Time of Flight Sensor measurements as [PointCloud2](https://docs.ros.org/en/noetic/api/sensor_msgs/html/msg/PointCloud2.html) message and the thermal measurements as [Image](https://docs.ros.org/en/noetic/api/sensor_msgs/html/msg/Image.html) message.
-In addition the pose of each sensor is published as a static transformation.
+The ROS1 wrapper publishes Time-of-Flight sensor measurements as
+[PointCloud2](https://docs.ros.org/en/noetic/api/sensor_msgs/html/msg/PointCloud2.html)
+messages and thermal measurements as
+[Image](https://docs.ros.org/en/noetic/api/sensor_msgs/html/msg/Image.html)
+messages.
+The pose of each sensor is also published as a static transform.
 
-> ℹ️ Using the ROS Wrapper does not require you to install the Sensor Ring Library manually. The ROS build will automatically fetch the library if it is not detected by CMake.
+> ℹ️ Using the ROS wrapper does not require you to install the Sensor Ring library manually. The ROS build automatically fetches the library if CMake cannot detect it.
 
 <div class="tabbed">
 
@@ -41,13 +45,14 @@ In addition the pose of each sensor is published as a static transformation.
 
 ## 2. ROS2 Wrapper <a href="https://github.com/EduArt-Robotik/edu_sensorring_ros2"><img src="https://img.shields.io/badge/ROS2-22314E?logo=ros&logoColor=white" alt="ROS2"></a>
 
-The ROS2 wrapper publishes the Time of Flight sensor measurements as
+The ROS2 wrapper publishes the Time-of-Flight sensor measurements as
 [PointCloud2](https://docs.ros2.org/foxy/api/sensor_msgs/msg/PointCloud2.html)
 messages and the thermal measurements as
 [Image](https://docs.ros2.org/foxy/api/sensor_msgs/msg/Image.html) messages.
-In addition to the sensor messages the pose of each sensor is published as a static transformation.
+In addition to the sensor messages, the pose of each sensor is published as a
+static transform.
 
-> ℹ️ Using the ROS2 Wrapper does not require you to install the Sensor Ring Library manually. The ROS2 build will automatically fetch the library if it is not detected by CMake.
+> ℹ️ Using the ROS2 wrapper does not require you to install the Sensor Ring library manually. The ROS2 build automatically fetches the library if CMake cannot detect it.
 
 <div class="tabbed">
 
@@ -81,11 +86,11 @@ In addition to the sensor messages the pose of each sensor is published as a sta
 <tr>
   <td style="text-align:center; padding: 20px;">
     <img src="../images/example_ros1.webp" height=350 onerror="this.onerror=null; this.src='example_ros1.webp';"><br>
-    3D point cloud from the sensor system on a mobile robot visualized with Rviz
+    3D point cloud from the sensor system on a mobile robot visualized with RViz
   </td>
   <td style="text-align:center; padding: 20px;">
     <img src="../images/example_ros2.webp" height=350 onerror="this.onerror=null; this.src='example_ros2.webp';"><br>
-    3D map of a corridor recorded with the sensor system using <a href="https://octomap.github.io/">Octomap.</a>
+    3D map of a corridor recorded with the sensor system using <a href="https://octomap.github.io/">OctoMap</a>.
   </td>
 </tr>
 </table>

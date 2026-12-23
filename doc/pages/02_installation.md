@@ -4,8 +4,8 @@
 
 ## 1 Using the Library in CMake Projects
 
-The Sensor Ring library is easy to integrate in your own CMake projects.
-Simply add these lines to your `CMakeLists.txt`:
+The Sensor Ring library is easy to integrate into your own CMake projects.
+Add the following lines to your `CMakeLists.txt`:
 
 ```cmake
 include(FetchContent)
@@ -19,7 +19,7 @@ FetchContent_MakeAvailable(sensorring)
 add_library(sensorring::sensorring ALIAS sensorring)
 ```
 
-Here is an absolute minimum example of a `CMakeLists.txt` that includes the Sensor Ring library.
+Here is a minimal `CMakeLists.txt` example that includes the Sensor Ring library.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
@@ -44,7 +44,8 @@ target_link_libraries(minimal_example
 )
 ```
 
-You can then simply include the Sensor Ring headers into your C++ program and compile the project.
+You can then include the Sensor Ring headers in your C++ program and compile
+the project.
 
 ```cpp
 // Example of a C++ program using the library
@@ -91,7 +92,8 @@ are automatically resolved by CMake in this order:
 
 ### 2.1 Building the library
 
-The library is built with a standard CMake workflow which is almost identical for Windows and Linux.
+The library is built with a standard CMake workflow that has only minor
+platform-specific differences on Windows and Linux.
 
 > ℹ️ Use `--recursive` when cloning to include the dependencies as submodules.
 > If you already cloned without it, run `git submodule update --init --recursive`.
@@ -205,7 +207,7 @@ After building the library you can install it to make it available to all projec
     ```sh
     sudo cmake --install .
     ```
-    > ⚠️ The default installation directory of the library is `/usr/local`. If another location is chosen, add your custom install path to the `CMAKE_PREFIX_PATH` environment variable for other CMake packages to find the library. Alternatively you can set `sensorring_DIR` if you don't want to manipulate `CMAKE_PREFIX_PATH`.
+    > ⚠️ The default installation directory is `/usr/local`. If you choose another location, add the custom install path to `CMAKE_PREFIX_PATH` so that other CMake packages can find the library. Alternatively, set `sensorring_DIR` instead.
     ```sh
     export CMAKE_PREFIX_PATH=$CMAKE_PREFIX_PATH:<install-path>
     ```
@@ -217,7 +219,7 @@ After building the library you can install it to make it available to all projec
     ```powershell
     cmake --install . # requires terminal with admin privileges
     ```
-    > ⚠️ The default installation directory of the library is `C:\Program Files`. If another location is chosen, add your custom install path to the `CMAKE_PREFIX_PATH` environment variable for other CMake packages to find the library. Alternatively you can set `sensorring_DIR` if you don't want to manipulate `CMAKE_PREFIX_PATH`.
+    > ⚠️ The default installation directory is `C:\Program Files`. If you choose another location, add the custom install path to `CMAKE_PREFIX_PATH` so that other CMake packages can find the library. Alternatively, set `sensorring_DIR` instead.
     ```powershell
     $env:CMAKE_PREFIX_PATH = "$($env:CMAKE_PREFIX_PATH);<install-path>"
     ```
@@ -228,8 +230,10 @@ After building the library you can install it to make it available to all projec
 
 ### 2.3 Generating Installable Packages
 
-Instead of installing the library directly, you can generate installable packages to distribute it to other computers.
-However, distributing the installable package requires that the computer on which you build the library and the computers on which you install it have matching systems.
+Instead of installing the library directly, you can generate installable
+packages to distribute it to other computers.
+Distributing an installable package requires matching systems on the computers
+used to build and install the library.
 
 <div class="tabbed">
 
@@ -253,7 +257,7 @@ However, distributing the installable package requires that the computer on whic
     ```sh
     sudo dpkg -i ../release/sensorring-<version>-<arch>.deb
     ```
-    > ⚠️ The default installation directory of the library is `/usr/local`. If another location is chosen, add your custom install path to the `CMAKE_PREFIX_PATH` environment variable for other CMake packages to find the library. Alternatively you can set `sensorring_DIR` if you don't want to manipulate `CMAKE_PREFIX_PATH`.
+    > ⚠️ The default installation directory is `/usr/local`. If you choose another location, add the custom install path to `CMAKE_PREFIX_PATH` so that other CMake packages can find the library. Alternatively, set `sensorring_DIR` instead.
     ```sh
     export CMAKE_PREFIX_PATH=$CMAKE_PREFIX_PATH:<install-path>
     ```
@@ -266,11 +270,11 @@ However, distributing the installable package requires that the computer on whic
     ```powershell
     cpack .
     ```
-    > ℹ️ Running the command on Windows generates `.zip archive`.
+    > ℹ️ Running the command on Windows generates a `.zip` archive.
     Generated packages are located in the directories `edu_lib_sensorring/release` or `edu_lib_sensorring/debug` depending on the build type.
 
-    The archive can be be extracted anywhere on the system using the Windows File Explorer.
-    > ⚠️ The default installation directory of the library is `C:\Program Files`. If another location is chosen, add your custom install path to the `CMAKE_PREFIX_PATH` environment variable for other CMake packages to find the library. Alternatively you can set `sensorring_DIR` if you don't want to manipulate `CMAKE_PREFIX_PATH`.
+    The archive can be extracted anywhere on the system using Windows File Explorer.
+    > ⚠️ The default installation directory is `C:\Program Files`. If you choose another location, add the custom install path to `CMAKE_PREFIX_PATH` so that other CMake packages can find the library. Alternatively, set `sensorring_DIR` instead.
     ```powershell
     $env:CMAKE_PREFIX_PATH = "$($env:CMAKE_PREFIX_PATH);<install-path>"
     ```

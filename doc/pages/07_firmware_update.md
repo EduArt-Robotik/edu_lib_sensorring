@@ -1,11 +1,14 @@
 # Firmware Update of the Sensor Ring Boards
 
-Every Sensor Board ships with a small bootloader that takes over right after reset and decides whether to launch the application or remain in bootloader mode for a firmware update.
-This page walks through the bootloader's behavior, the `firmware_updater` command line tool and the recovery procedure to force bootloader mode.
+Every Sensor Board ships with a small bootloader that starts after reset and
+decides whether to launch the application or remain in bootloader mode for a
+firmware update.
+This page describes bootloader behavior, the `firmware_updater` command-line
+tool, and the recovery procedure for forcing bootloader mode.
 
 ## 1. Bootloader Behavior
 
-After every reset the bootloader starts first and then decides where to continue:
+After every reset, the bootloader starts first and then decides where to continue:
 
 | Condition | Result |
 |:----------|:-------|
@@ -17,11 +20,11 @@ After every reset the bootloader starts first and then decides where to continue
 
 > ℹ️ A board in bootloader mode keeps its downstream power supply (`VEXT`) disabled to isolate the rest of the ring during an update.
 
-> ℹ️ All boards with RGB Leds light up in a dim violet color to indicate that they are in bootloader mode.
+> ℹ️ All boards with RGB LEDs light up in dim violet to indicate that they are in bootloader mode.
 
 ## 2. The `firmware_updater` Tool
 
-All update operations are handled by the command line tool `firmware_updater`.
+All update operations are handled by the command-line tool `firmware_updater`.
 The tool lives in `apps/utils/firmware_updater`. Build it with both
 `SENSORRING_BUILD_FIRMWARE_UPDATE=ON` (to build the firmware update library) and
 `SENSORRING_BUILD_UTILS=ON` (to build the command-line utilities).
@@ -37,14 +40,16 @@ firmware_updater -m <mode> -t <socketcan|usbtingo> -i <interface-name> [-n <boar
 | `-m` | Update mode, see [Section 2.2](#sec_update_modes) |
 | `-t` | Communication interface type (`socketcan` or `usbtingo`) |
 | `-i` | Interface name (e.g. `can0` for SocketCAN or `0` for USBtingo) |
-| `-n` | Zero-based index of the target board on the ring, used by `enter` and `enter-flash` only |
+| `-n` | Zero-based index of the target board on the ring; used only by `enter` and `enter-flash` |
 | `-f` | Path to the firmware image in Intel HEX format |
 
-All modes support both SocketCAN and USBtingo. `auto` updates the entire interface and does not use `-n`.
+All modes support both SocketCAN and USBtingo. `auto` updates the entire
+interface and does not use `-n`.
 
 ### 2.2 Update Modes{#sec_update_modes}
 
-The `-m` argument selects one of four modes. Each mode operates on a single, explicitly addressed board, or on the entire interface at once:
+The `-m` argument selects one of four modes. Each mode operates on either a
+single, explicitly addressed board or the entire interface:
 
 | Mode | Purpose | Required Arguments |
 |:-----|:--------|:-------------------|
@@ -67,7 +72,8 @@ firmware_updater -m enter -t socketcan -i can0 -n 0
 firmware_updater -m flash -t socketcan -i can0 -f ./firmware.hex
 ```
 
-For USBtingo, use `-t usbtingo -i 0` instead; `0` selects the first available adapter.
+For USBtingo, use `-t usbtingo -i 0` instead. Here, `0` selects the first
+available adapter.
 
 **Send board 1 into bootloader mode and flash it right away:**
 
@@ -87,12 +93,14 @@ The typical update flow on a healthy ring looks like this:
 
 1. Bring up the communication interface as described in [Hardware - Supported Communication Interfaces](01_hardware.md#autotoc_md_3-supported-communication-interfaces).
 2. Run `firmware_updater -m auto ...` to update the whole ring in one go.
-3. Use the single-board modes (`enter`, `flash`, `enter-flash`) when targeting an individual board or when recovering from a failed run.
+3. Use the single-board modes (`enter`, `flash`, `enter-flash`) when targeting
+   an individual board or recovering from a failed run.
 4. After the tool reports success, power-cycle the ring and verify that every board comes back up in application mode.
 
 ## 4. Recovery: Force Bootloader with 3-Reset Pattern {#sec_force_bootloader}
 
-If a board becomes unresponsive and the normal modes no longer reach it, the bootloader can be forced into bootloader mode entirely from the board side, without any bus communication:
+If a board becomes unresponsive and the normal modes can no longer reach it,
+bootloader mode can be forced entirely from the board, without bus communication:
 
 1. Trigger a hardware reset on the affected board.
 2. Trigger a second hardware reset **within 1 second** of the first.

@@ -2,7 +2,9 @@
 
 ## Architecture Overview
 
-The Sensor Ring library follows a layered architecture with clear separation between public API, internal implementation, and hardware abstraction layers. The system is organized hierarchically from high-level measurement management down to individual sensor hardware interfaces.
+The Sensor Ring library uses a layered architecture that separates the public
+API, internal implementation, and hardware abstraction. It is organized from
+high-level measurement management down to individual sensor hardware interfaces.
 
 ## Component Hierarchy
 
@@ -25,10 +27,10 @@ MeasurementManager (public API)
 - **SensorRingFactory**: Configures interfaces and optional board/device expectations, enumerates hardware, and builds a ring.
 - **MeasurementManager**: Public measurement-control interface. It can build a ring from a configured factory or take ownership of a pre-built ring.
 - **MeasurementManagerImpl**: Internal scheduler and state-machine implementation.
-- **SensorRing**: Top-level container managing multiple sensor buses
-- **SensorBus**: Manages sensor boards on a single communication interface
-- **SensorBoard**: Represents a physical board and owns its configured devices
-- **Device**: Base class for concrete devices, including VL53L8CX, TMF8829, HTPA32, and WS2812b
+- **SensorRing**: Top-level container that manages multiple sensor buses.
+- **SensorBus**: Manages sensor boards on a single communication interface.
+- **SensorBoard**: Represents a physical board and owns its configured devices.
+- **Device**: Base class for concrete devices, including VL53L8CX, TMF8829, HTPA32, and WS2812b.
 
 ## Directory Structure
 
@@ -85,7 +87,7 @@ private:
 };
 ```
 
-This allows the public API to remain stable while the implementation can evolve.
+This keeps the public API stable while allowing the implementation to evolve.
 
 ### Singleton Pattern
 
@@ -100,7 +102,7 @@ The measurement process is orchestrated by a state machine implemented in `Measu
 The state machine initializes the system and then runs a recurring, tick-based measurement loop:
 
 1. **Initialization**: Reset boards, synchronize lights, configure interfaces and devices, then prepare the scheduler.
-2. **Measurement ticks**: Wait for pending operations, trigger devices due for measurement, fetch completed results, execute queued device actions, and advance to the next tick.
+2. **Measurement ticks**: Trigger due sensors, transfer and publish depth before thermal, execute queued device actions, and advance to the next tick.
 3. **Recovery**: Handle measurement or communication errors and attempt recovery when enabled by `ManagerParams::repair_errors`.
 
 The state machine can run either:
@@ -130,12 +132,12 @@ Communication messages carry endpoints used to route requests and responses betw
 
 ### Measurement Flow
 
-1. **Request**: MeasurementManager requests measurements from SensorRing
-2. **Command**: SensorRing sends commands via SensorBus to SensorBoard
-3. **Hardware**: Sensor boards execute measurements
-4. **Receive**: Boards and devices receive data through communication subscriptions
-5. **Process**: Sensors parse and transform measurement data
-6. **Notify**: MeasurementManager publishes to subscribed callbacks
+1. **Request**: MeasurementManager requests measurements from SensorRing.
+2. **Command**: SensorRing sends commands via SensorBus to SensorBoard.
+3. **Hardware**: Sensor boards execute measurements.
+4. **Receive**: Boards and devices receive data through communication subscriptions.
+5. **Process**: Sensors parse and transform measurement data.
+6. **Notify**: MeasurementManager publishes to subscribed callbacks.
 
 ### Coordinate Transformation
 
@@ -264,7 +266,7 @@ operations for the thermal group by one timeout interval.
 Very late untagged replies can still be mistaken for current ones.
 
 Measurement recovery verifies both acquisition and fetch before reporting a
-successful restart. The retry budget is replenished when normal pipelined
+successful restart. The retry budget is replenished when normal
 fetches clear the outstanding group failure counts. After ten recovery attempts
 without that confirmation, the manager resets and reconfigures the boards.
 Another ten unsuccessful attempts after that reset shut down the scheduler.

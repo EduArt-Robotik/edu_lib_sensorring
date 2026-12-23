@@ -15,7 +15,7 @@ device is auto-discovered or when an expected device does not specify its own
 parameters.
 
 `ManagerParams` is passed to the `MeasurementManager` constructor. Set
-parameters before constructing the corresponding object.
+the parameter values before constructing the corresponding object.
 
 For example, these LED defaults apply to discovered WS2812b devices and
 expected light devices without explicit parameters:
@@ -34,11 +34,11 @@ factory.setDefaultDeviceParams(light_params);
 
 | Field | Default | Description |
 |:------|:--------|:------------|
-| `timeout` | `1000 ms` | Deadline for a measurement-ready wait or a fetch batch. |
-| `repair_errors` | `true` | Attempt recovery after a measurement failure escalates or an interface error is detected. If disabled, the manager shuts down on escalation. |
+| `timeout` | `1000 ms` | Deadline for a measurement-ready wait or each individual sensor transfer. |
+| `repair_errors` | `true` | Attempt recovery after repeated measurement failures or an interface error. If disabled, the manager shuts down on escalation. |
 | `rate_shortfall_warning_fraction` | `0.1` | Warn when a sensor group’s delivered measurement rate falls more than this fraction below its scheduled rate over the observation window. The default allows a 10% shortfall. Set to `0` to shut down on the first missed slot or failed frame, even when `repair_errors` is enabled. Valid range is 0 through 1. |
 | `missed_cycle_warning_window` | `10000 ms` | Positive rolling observation window. Warnings require at least 20 slot outcomes in the window. Increase it for groups that run too slowly to reach 20 outcomes. In Python, set `missed_cycle_warning_window_ms` in milliseconds. |
-| `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or fetch failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
+| `consecutive_frame_failures_before_recovery` | `3` | Number of consecutive acquisition or transfer failures in one group before the manager escalates. The minimum is `1`, which escalates the first failed frame. |
 
 The fastest group sets the base tick rate. The scheduler rounds the ratio
 of the base rate to each group's target to an integer divisor. Warnings use

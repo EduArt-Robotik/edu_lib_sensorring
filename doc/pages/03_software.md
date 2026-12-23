@@ -4,10 +4,10 @@
 
 ### 1.1 Measurement Interface
 
-The public interface has **two measurement related components**:
+The public interface has **two measurement-related components**:
 
 - The **MeasurementManager**:<br>
-  This class executes the measurements, collects them and distributes them to all registered subscribers. It is responsible for the timing of the measurement process. The measurements can either be run asynchronously in a separate thread with the `startMeasuring()` and `stopMeasuring()` methods, or in the users thread by repeatedly calling the `measureSome()` method.<br>
+  This class executes measurements, collects the results, and distributes them to all registered subscribers. It controls the timing of the measurement process. Measurements can run asynchronously in a separate thread through `startMeasuring()` and `stopMeasuring()`, or in the caller's thread by repeatedly calling `measureSome()`.<br>
   Clients subscribe to measurements via typed device interfaces (`depthSensors()`, `thermalSensors()`, `lights()`) and to state changes via `subscribeToStateChanges()`. Each call returns a `Subscription` object — the callback stays active for as long as the `Subscription` is alive.
 
 - The **ManagerParams**<br>
@@ -16,10 +16,10 @@ The public interface has **two measurement related components**:
 
 ### 1.2 Logger Interface
 
-In addition to the measurement related interface the library provides a **logger interface**:
+In addition to the measurement-related interface, the library provides a **logger interface**:
 
 - The **Logger**<br>
-  The Logger is a singleton that collects all debug, info and error messages that are raised internally. Clients subscribe to log output via `Logger::getInstance()->subscribe()`, which returns a `Subscription` object.<br>
+  The Logger is a singleton that collects all debug, info, and error messages raised internally. Clients subscribe to log output via `Logger::getInstance()->subscribe()`, which returns a `Subscription` object.<br>
   It is recommended to subscribe to the Logger **before** creating other library objects so that messages emitted during initialization are not lost (see the [Examples](05_examples.md#3-logger-subscription) section for details).
 
 ## 2. Topology of the System
@@ -39,7 +39,8 @@ topology with the following components:
 ## 3. Sensor Ring Factory
 
 The `SensorRingFactory` is the primary way to create a `SensorRing` instance.
-It handles hardware discovery, board validation and device instantiation in a single `build()` call.
+It handles hardware discovery, board validation, and device instantiation in a
+single `build()` call.
 
 ### 3.1 Basic Usage
 
@@ -74,8 +75,8 @@ expectations against discovered hardware.
 
 | Mode | Behaviour |
 |:-----|:----------|
-| **Strict** | Expectations are matched 1:1 by index against discovered boards. Any mismatch in board type, device type or board count returns `nullptr`. |
-| **Relaxed** | For each expectation the factory **searches** all unclaimed boards for the first compatible one. Boards that are not claimed by any expectation remain unconfigured. Mismatches are logged as warnings. |
+| **Strict** | Expectations are matched 1:1 by index against discovered boards. Any mismatch in board type, device type, or board count returns `nullptr`. |
+| **Relaxed** | For each expectation, the factory **searches** all unclaimed boards for the first compatible one. Boards not claimed by an expectation remain unconfigured. Mismatches are logged as warnings. |
 
 In strict mode the order and count of `expectBoard()` calls must match the physical bus exactly.
 In relaxed mode the factory finds compatible boards regardless of their position on the bus.
